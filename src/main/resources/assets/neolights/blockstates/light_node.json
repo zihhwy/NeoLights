@@ -1,0 +1,20 @@
+{
+  "variants": {
+    "level=0": { "model": "neolights:block/light_node" },
+    "level=1": { "model": "neolights:block/light_node" },
+    "level=2": { "model": "neolights:block/light_node" },
+    "level=3": { "model": "neolights:block/light_node" },
+    "level=4": { "model": "neolights:block/light_node" },
+    "level=5": { "model": "neolights:block/light_node" },
+    "level=6": { "model": "neolights:block/light_node" },
+    "level=7": { "model": "neolights:block/light_node" },
+    "level=8": { "model": "neolights:block/light_node" },
+    "level=9": { "model": "neolights:block/light_node" },
+    "level=10": { "model": "neolights:block/light_node" },
+    "level=11": { "model": "neolights:block/light_node" },
+    "level=12": { "model": "neolights:block/light_node" },
+    "level=13": { "model": "neolights:block/light_node" },
+    "level=14": { "model": "neolights:block/light_node" },
+    "level=15": { "model": "neolights:block/light_node" }
+  }
+}

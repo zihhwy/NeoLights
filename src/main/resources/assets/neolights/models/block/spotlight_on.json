@@ -1,0 +1,51 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "neolights:block/housing_dark",
+    "body": "neolights:block/housing_dark",
+    "trim": "neolights:block/housing_trim",
+    "lamp": "neolights:block/lamp_on"
+  },
+  "elements": [
+    {
+      "from": [5, 0, 5],
+      "to": [11, 1.5, 11],
+      "faces": {
+        "down": { "texture": "#body" }, "up": { "texture": "#trim" },
+        "north": { "texture": "#trim" }, "south": { "texture": "#trim" },
+        "west": { "texture": "#trim" }, "east": { "texture": "#trim" }
+      }
+    },
+    {
+      "from": [6.5, 1.5, 6.5],
+      "to": [9.5, 3.5, 9.5],
+      "faces": {
+        "north": { "texture": "#trim" }, "south": { "texture": "#trim" },
+        "west": { "texture": "#trim" }, "east": { "texture": "#trim" }
+      }
+    },
+    {
+      "from": [4.5, 3.5, 4.5],
+      "to": [11.5, 11.0, 11.5],
+      "faces": {
+        "down": { "texture": "#body" },
+        "up": { "texture": "#lamp" },
+        "north": { "texture": "#body" },
+        "south": { "texture": "#body" },
+        "west": { "texture": "#body" },
+        "east": { "texture": "#body" }
+      }
+    },
+    {
+      "from": [4, 9.8, 4],
+      "to": [12, 11.6, 12],
+      "faces": {
+        "down": { "texture": "#trim" },
+        "north": { "texture": "#trim" },
+        "south": { "texture": "#trim" },
+        "west": { "texture": "#trim" },
+        "east": { "texture": "#trim" }
+      }
+    }
+  ]
+}

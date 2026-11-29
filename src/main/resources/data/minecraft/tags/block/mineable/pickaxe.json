@@ -1,0 +1,11 @@
+{
+  "replace": false,
+  "values": [
+    "neolights:wall_controller",
+    "neolights:panel_light",
+    "neolights:highbay_light",
+    "neolights:spotlight",
+    "neolights:linear_tube",
+    "neolights:aisle_step_light"
+  ]
+}

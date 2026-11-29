@@ -1,0 +1,34 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "neolights:block/housing_dark",
+    "frame": "neolights:block/housing_trim",
+    "back": "neolights:block/housing_dark",
+    "lamp": "neolights:block/lamp_off"
+  },
+  "elements": [
+    {
+      "from": [1, 0, 1],
+      "to": [15, 1.4, 15],
+      "faces": {
+        "down":  { "texture": "#back" },
+        "up":    { "texture": "#frame" },
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "east":  { "texture": "#frame" }
+      }
+    },
+    {
+      "from": [2, 1.4, 2],
+      "to": [14, 2.0, 14],
+      "faces": {
+        "up":    { "texture": "#lamp" },
+        "north": { "texture": "#frame" },
+        "south": { "texture": "#frame" },
+        "west":  { "texture": "#frame" },
+        "east":  { "texture": "#frame" }
+      }
+    }
+  ]
+}

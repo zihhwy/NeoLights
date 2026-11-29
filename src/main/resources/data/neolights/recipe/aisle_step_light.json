@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    "III",
+    "TGT"
+  ],
+  "key": {
+    "I": { "item": "minecraft:iron_nugget" },
+    "T": { "item": "minecraft:torch" },
+    "G": { "item": "minecraft:glass_pane" }
+  },
+  "result": { "id": "neolights:aisle_step_light", "count": 8 }
+}

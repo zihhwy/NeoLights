@@ -1,0 +1,24 @@
+# Gradle & Build Artifacts
+.gradle/
+build/
+out/
+
+# Minecraft Dev Runs
+run/
+runs/
+logs/
+crash-reports/
+
+# IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.project
+.classpath
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db
