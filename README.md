@@ -35,4 +35,4 @@ Minecraft 1.21.1 (NeoForge) 独立大功率建筑与舞台场馆灯光模组。
 .\gradlew.bat build
 ```
 
-构建产物位于 `build/libs/neolights-neoforge-1.21.1-1.2.1.jar`。
+构建产物位于 `build/libs/neolights-neoforge-1.21.1-1.2.2.jar`。
