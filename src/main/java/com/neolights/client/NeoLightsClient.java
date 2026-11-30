@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.neolights.NeoLightsMod;
 import com.neolights.block.LightFixtureBlockEntity;
+import com.neolights.block.MotionSensorBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
 import com.neolights.data.ControllerStateSnapshot;
 import com.neolights.data.FixtureCategory;
@@ -67,6 +68,16 @@ public final class NeoLightsClient {
                     mc.setScreen(new ShortcutEditorScreen(payload));
                 }
             }
+
+            @Override
+            public void onOpenSensorGui(ModNetwork.OpenSensorGuiPayload payload) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.screen instanceof MotionSensorScreen existing && existing.getSensorPos().equals(payload.pos())) {
+                    existing.updateFromServer(payload);
+                } else {
+                    mc.setScreen(new MotionSensorScreen(payload));
+                }
+            }
         });
     }
 
@@ -113,13 +124,33 @@ public final class NeoLightsClient {
                     0xFFE879F9);
         }
 
-        // Controller topology lines
+        // Direct Motion Sensor -> Fixtures emerald lines
+        BlockPos selectedSensorPos = LightLinkerItem.getSelectedSensorPos(held, level);
+        if (selectedSensorPos != null && level.isLoaded(selectedSensorPos)
+                && level.getBlockEntity(selectedSensorPos) instanceof MotionSensorBlockEntity sensorBe) {
+            float sx = selectedSensorPos.getX() + 0.5F;
+            float sy = selectedSensorPos.getY() + 0.5F;
+            float sz = selectedSensorPos.getZ() + 0.5F;
+            for (BlockPos fp : sensorBe.getDirectFixtures()) {
+                if (!level.isLoaded(fp)) continue;
+                drawLine(lineVc, mat, poseEntry, sx, sy, sz,
+                        fp.getX() + 0.5F, fp.getY() + 0.5F, fp.getZ() + 0.5F, 0xFF22C55E);
+            }
+        }
+
+        // Controller topology lines (fixtures + bound sensors)
         BlockPos selectedCtrlPos = LightLinkerItem.getSelectedControllerPos(held, level);
         if (selectedCtrlPos != null && level.isLoaded(selectedCtrlPos)
                 && level.getBlockEntity(selectedCtrlPos) instanceof WallControllerBlockEntity ctrlBe) {
             float cx = selectedCtrlPos.getX() + 0.5F;
             float cy = selectedCtrlPos.getY() + 0.5F;
             float cz = selectedCtrlPos.getZ() + 0.5F;
+
+            for (BlockPos sp : ctrlBe.getBoundSensors()) {
+                if (!level.isLoaded(sp)) continue;
+                drawLine(lineVc, mat, poseEntry, cx, cy, cz,
+                        sp.getX() + 0.5F, sp.getY() + 0.5F, sp.getZ() + 0.5F, 0xFFC084FC);
+            }
 
             for (BlockPos fp : ctrlBe.getBoundFixtures()) {
                 if (!level.isLoaded(fp)) continue;

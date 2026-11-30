@@ -1,6 +1,7 @@
 {
   "itemGroup.neolights": "NeoLights 专业场馆灯光",
   "block.neolights.wall_controller": "壁挂式灯光总控面板",
+  "block.neolights.motion_sensor": "无线人体感应器",
   "block.neolights.swivel_mount": "万向灯具云台底座",
   "block.neolights.panel_light": "平板吸顶主照明灯",
   "block.neolights.highbay_light": "工业高天棚吊灯",

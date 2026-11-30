@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "facing=up,triggered=true":     { "model": "neolights:block/motion_sensor_on" },
+    "facing=down,triggered=true":   { "model": "neolights:block/motion_sensor_on", "x": 180 },
+    "facing=north,triggered=true":  { "model": "neolights:block/motion_sensor_on", "x": 90 },
+    "facing=south,triggered=true":  { "model": "neolights:block/motion_sensor_on", "x": 90, "y": 180 },
+    "facing=east,triggered=true":   { "model": "neolights:block/motion_sensor_on", "x": 90, "y": 90 },
+    "facing=west,triggered=true":   { "model": "neolights:block/motion_sensor_on", "x": 90, "y": 270 },
+    "facing=up,triggered=false":    { "model": "neolights:block/motion_sensor_off" },
+    "facing=down,triggered=false":  { "model": "neolights:block/motion_sensor_off", "x": 180 },
+    "facing=north,triggered=false": { "model": "neolights:block/motion_sensor_off", "x": 90 },
+    "facing=south,triggered=false": { "model": "neolights:block/motion_sensor_off", "x": 90, "y": 180 },
+    "facing=east,triggered=false":  { "model": "neolights:block/motion_sensor_off", "x": 90, "y": 90 },
+    "facing=west,triggered=false":  { "model": "neolights:block/motion_sensor_off", "x": 90, "y": 270 }
+  }
+}

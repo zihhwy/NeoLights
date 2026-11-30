@@ -1,6 +1,7 @@
 {
   "itemGroup.neolights": "NeoLights Architectural Lighting",
   "block.neolights.wall_controller": "Wall Master Lighting Controller",
+  "block.neolights.motion_sensor": "Wireless Motion Sensor",
   "block.neolights.swivel_mount": "Gimbal Swivel Light Mount",
   "block.neolights.panel_light": "Architectural Panel Main Light",
   "block.neolights.highbay_light": "Industrial High-Bay Luminaire",

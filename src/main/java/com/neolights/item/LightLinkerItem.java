@@ -1,6 +1,7 @@
 package com.neolights.item;
 
 import com.neolights.block.LightFixtureBlockEntity;
+import com.neolights.block.MotionSensorBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
 import com.neolights.util.GimbalMath;
 import net.minecraft.core.BlockPos;
@@ -58,6 +59,43 @@ public class LightLinkerItem extends Item {
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
 
+        // 1b. Clicking Motion Sensor -> either bind to locked Wall Controller, or lock Sensor for direct fixture linking!
+        if (be instanceof MotionSensorBlockEntity sensorBe) {
+            if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
+                BlockPos lockedCtrl = getSelectedControllerPos(stack, level);
+                boolean inCtrlMode = isCtrlMode(stack) && lockedCtrl != null;
+                boolean sneak = player != null && player.isShiftKeyDown();
+
+                if (!sneak && inCtrlMode && serverLevel.isLoaded(lockedCtrl)
+                        && serverLevel.getBlockEntity(lockedCtrl) instanceof WallControllerBlockEntity ctrlBe) {
+                    if (lockedCtrl.distSqr(clickedPos) > MAX_LINK_DISTANCE_SQ) {
+                        if (player != null) {
+                            player.displayClientMessage(Component.literal("§c感应器距离总控超过 96 格上限"), true);
+                        }
+                        return InteractionResult.CONSUME;
+                    }
+                    boolean nowBound = ctrlBe.registerSensor(sensorBe);
+                    level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, nowBound ? 1.5F : 0.8F);
+                    if (player != null) {
+                        player.displayClientMessage(Component.literal(nowBound
+                                ? "§a✔ 已将人体感应器接入总控 §f[" + lockedCtrl.toShortString() + "]"
+                                : "§e已将人体感应器从总控 §f[" + lockedCtrl.toShortString() + "] §e解除绑定"), true);
+                    }
+                    return InteractionResult.CONSUME;
+                }
+
+                // Lock this Motion Sensor for direct fixture linking!
+                setSelectedSensor(stack, level, clickedPos);
+                level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, 1.4F);
+                if (player != null) {
+                    player.displayClientMessage(Component.literal(
+                            "§a📡 已锁定人体感应器 §f[" + clickedPos.toShortString() + "] §7(直连模式，当前 "
+                                    + sensorBe.getDirectFixtures().size() + " 盏) — 右键灯具直连/断开"), true);
+                }
+            }
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
         // 2. Shift + Clicking a loaded Gimbal Mount -> switch to Laser Target Aiming mode!
         if (be instanceof LightFixtureBlockEntity fixtureBe && fixtureBe.isGimbalMount() && fixtureBe.hasFixture()
                 && player != null && player.isShiftKeyDown()) {
@@ -92,9 +130,34 @@ public class LightLinkerItem extends Item {
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
 
-        // 4. Clicking a Light Fixture (or loaded Gimbal Mount) in Controller Binding mode
+        // 4. Clicking a Light Fixture (or loaded Gimbal Mount) in Sensor Direct Mode OR Controller Binding Mode
         if (be instanceof LightFixtureBlockEntity fixtureBe && fixtureBe.hasFixture()) {
             if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
+                BlockPos targetSensorPos = getSelectedSensorPos(stack, level);
+                if (targetSensorPos != null) {
+                    if (targetSensorPos.distSqr(clickedPos) > MAX_LINK_DISTANCE_SQ) {
+                        if (player != null) {
+                            player.displayClientMessage(Component.literal("§c距离人体感应器超过 96 格上限"), true);
+                        }
+                        return InteractionResult.CONSUME;
+                    }
+                    if (!serverLevel.isLoaded(targetSensorPos)
+                            || !(serverLevel.getBlockEntity(targetSensorPos) instanceof MotionSensorBlockEntity sensorBe)) {
+                        if (player != null) {
+                            player.displayClientMessage(Component.literal("§c所选的人体感应器不存在或区块未加载"), true);
+                        }
+                        return InteractionResult.CONSUME;
+                    }
+                    boolean nowLinked = sensorBe.toggleDirectFixture(serverLevel, clickedPos);
+                    level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, nowLinked ? 1.55F : 0.8F);
+                    if (player != null) {
+                        player.displayClientMessage(Component.literal(nowLinked
+                                ? ("§a✔ 已将 " + fixtureBe.getKind().displayName() + " 直连至人体感应器 §f[" + targetSensorPos.toShortString() + "]")
+                                : ("§e已将 " + fixtureBe.getKind().displayName() + " 与人体感应器断开直连")), true);
+                    }
+                    return InteractionResult.CONSUME;
+                }
+
                 if (player != null && player.isShiftKeyDown() && !fixtureBe.isGimbalMount()) {
                     BlockPos oldCtrlPos = fixtureBe.getControllerPos();
                     if (oldCtrlPos != null && serverLevel.isLoaded(oldCtrlPos)
@@ -171,6 +234,34 @@ public class LightLinkerItem extends Item {
         tag.putInt("CtrlY", pos.getY());
         tag.putInt("CtrlZ", pos.getZ());
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+    }
+
+    public static void setSelectedSensor(ItemStack stack, Level level, BlockPos pos) {
+        CustomData existing = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY);
+        CompoundTag tag = existing.copyTag();
+        tag.putString("Mode", "SENSOR");
+        tag.putString("Dim", level.dimension().location().toString());
+        tag.putInt("SenX", pos.getX());
+        tag.putInt("SenY", pos.getY());
+        tag.putInt("SenZ", pos.getZ());
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+    }
+
+    public static boolean isCtrlMode(ItemStack stack) {
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        return data != null && "CTRL".equals(data.copyTag().getString("Mode"));
+    }
+
+    @Nullable
+    public static BlockPos getSelectedSensorPos(ItemStack stack, @Nullable Level level) {
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return null;
+        CompoundTag tag = data.copyTag();
+        if (!"SENSOR".equals(tag.getString("Mode"))) return null;
+        if (level != null && tag.contains("Dim") && !level.dimension().location().toString().equals(tag.getString("Dim"))) {
+            return null;
+        }
+        return new BlockPos(tag.getInt("SenX"), tag.getInt("SenY"), tag.getInt("SenZ"));
     }
 
     public static void setSelectedGimbal(ItemStack stack, Level level, BlockPos pos) {

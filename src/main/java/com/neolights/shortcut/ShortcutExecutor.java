@@ -289,8 +289,11 @@ public final class ShortcutExecutor {
                 yield false;
             }
             case PLAYER_NEARBY -> {
+                if (ctrl.hasBoundSensors()) {
+                    yield ctrl.hasBoundSensorTriggered(level);
+                }
                 Player nearest = level.getNearestPlayer(pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D, 16.0D, false);
-                yield nearest != null;
+                yield nearest != null && !nearest.isSpectator();
             }
         };
     }

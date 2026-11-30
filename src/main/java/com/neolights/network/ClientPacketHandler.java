@@ -12,4 +12,6 @@ public interface ClientPacketHandler {
     void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload);
 
     void onOpenShortcutGui(ModNetwork.OpenShortcutGuiPayload payload);
+
+    void onOpenSensorGui(ModNetwork.OpenSensorGuiPayload payload);
 }

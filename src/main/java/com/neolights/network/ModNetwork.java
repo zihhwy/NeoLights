@@ -2,6 +2,7 @@ package com.neolights.network;
 
 import com.neolights.NeoLightsMod;
 import com.neolights.block.LightFixtureBlockEntity;
+import com.neolights.block.MotionSensorBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
 import com.neolights.data.BeamColor;
 import com.neolights.data.ControllerStateSnapshot;
@@ -66,13 +67,15 @@ public final class ModNetwork {
 
     @SubscribeEvent
     public static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("3");
+        PayloadRegistrar registrar = event.registrar("4");
         registrar.playToClient(OpenControllerGuiPayload.TYPE, OpenControllerGuiPayload.STREAM_CODEC, OpenControllerGuiPayload::handle);
         registrar.playToServer(ControllerActionPayload.TYPE, ControllerActionPayload.STREAM_CODEC, ControllerActionPayload::handle);
         registrar.playToClient(OpenGimbalGuiPayload.TYPE, OpenGimbalGuiPayload.STREAM_CODEC, OpenGimbalGuiPayload::handle);
         registrar.playToServer(GimbalActionPayload.TYPE, GimbalActionPayload.STREAM_CODEC, GimbalActionPayload::handle);
         registrar.playToClient(OpenShortcutGuiPayload.TYPE, OpenShortcutGuiPayload.STREAM_CODEC, OpenShortcutGuiPayload::handle);
         registrar.playToServer(ShortcutActionPayload.TYPE, ShortcutActionPayload.STREAM_CODEC, ShortcutActionPayload::handle);
+        registrar.playToClient(OpenSensorGuiPayload.TYPE, OpenSensorGuiPayload.STREAM_CODEC, OpenSensorGuiPayload::handle);
+        registrar.playToServer(SensorActionPayload.TYPE, SensorActionPayload.STREAM_CODEC, SensorActionPayload::handle);
     }
 
     public record OpenControllerGuiPayload(BlockPos pos, ControllerStateSnapshot state) implements CustomPacketPayload {
@@ -550,6 +553,144 @@ public final class ModNetwork {
                     }
                 }
                 PacketDistributor.sendToPlayer(player, OpenShortcutGuiPayload.fromController(ctrl, serverLevel));
+            });
+        }
+    }
+
+    /**
+     * Server -> Client: Opens or refreshes MotionSensorScreen.
+     */
+    public record OpenSensorGuiPayload(
+            BlockPos pos,
+            boolean directControlEnabled,
+            int detectRadius,
+            int holdSeconds,
+            boolean triggered,
+            int directFixtureCount,
+            boolean hasController,
+            BlockPos controllerPos
+    ) implements CustomPacketPayload {
+        public static final Type<OpenSensorGuiPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_sensor_gui"));
+        public static final StreamCodec<ByteBuf, OpenSensorGuiPayload> STREAM_CODEC = StreamCodec.of(
+                OpenSensorGuiPayload::encode,
+                OpenSensorGuiPayload::decode
+        );
+
+        public static OpenSensorGuiPayload fromEntity(MotionSensorBlockEntity be) {
+            BlockPos ctrl = be.getControllerPos();
+            return new OpenSensorGuiPayload(
+                    be.getBlockPos(),
+                    be.isDirectControlEnabled(),
+                    be.getDetectRadius(),
+                    be.getHoldSeconds(),
+                    be.isTriggered(),
+                    be.getDirectFixtures().size(),
+                    ctrl != null,
+                    ctrl == null ? BlockPos.ZERO : ctrl
+            );
+        }
+
+        private static void encode(ByteBuf raw, OpenSensorGuiPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            buf.writeBoolean(p.directControlEnabled);
+            buf.writeVarInt(p.detectRadius);
+            buf.writeVarInt(p.holdSeconds);
+            buf.writeBoolean(p.triggered);
+            buf.writeVarInt(p.directFixtureCount);
+            buf.writeBoolean(p.hasController);
+            buf.writeBlockPos(p.controllerPos);
+        }
+
+        private static OpenSensorGuiPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            return new OpenSensorGuiPayload(
+                    buf.readBlockPos(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readBoolean(),
+                    buf.readBlockPos()
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(OpenSensorGuiPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                ClientPacketHandler h = clientHandler;
+                if (h != null) {
+                    h.onOpenSensorGui(payload);
+                }
+            });
+        }
+    }
+
+    /**
+     * Client -> Server: Updates MotionSensor settings or clears direct fixture bindings.
+     */
+    public record SensorActionPayload(
+            BlockPos pos,
+            boolean clearDirect,
+            boolean directControlEnabled,
+            int detectRadius,
+            int holdSeconds
+    ) implements CustomPacketPayload {
+        public static final Type<SensorActionPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "sensor_action"));
+        public static final StreamCodec<ByteBuf, SensorActionPayload> STREAM_CODEC = StreamCodec.of(
+                SensorActionPayload::encode,
+                SensorActionPayload::decode
+        );
+
+        private static void encode(ByteBuf raw, SensorActionPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            buf.writeBoolean(p.clearDirect);
+            buf.writeBoolean(p.directControlEnabled);
+            buf.writeVarInt(p.detectRadius);
+            buf.writeVarInt(p.holdSeconds);
+        }
+
+        private static SensorActionPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            return new SensorActionPayload(
+                    buf.readBlockPos(),
+                    buf.readBoolean(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readVarInt()
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(SensorActionPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel serverLevel)) {
+                    return;
+                }
+                if (!serverLevel.isLoaded(payload.pos) || player.distanceToSqr(payload.pos.getCenter()) > 96.0D * 96.0D) {
+                    return;
+                }
+                if (!(serverLevel.getBlockEntity(payload.pos) instanceof MotionSensorBlockEntity sensor)) {
+                    return;
+                }
+                if (payload.clearDirect) {
+                    sensor.clearDirectFixtures();
+                } else {
+                    sensor.updateSettings(serverLevel, payload.directControlEnabled, payload.detectRadius, payload.holdSeconds);
+                }
+                PacketDistributor.sendToPlayer(player, OpenSensorGuiPayload.fromEntity(sensor));
             });
         }
     }

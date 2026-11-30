@@ -5,6 +5,8 @@ import com.neolights.block.AirLightNodeBlock;
 import com.neolights.block.AisleStepLightBlock;
 import com.neolights.block.LightFixtureBlock;
 import com.neolights.block.LightFixtureBlockEntity;
+import com.neolights.block.MotionSensorBlock;
+import com.neolights.block.MotionSensorBlockEntity;
 import com.neolights.block.SwivelMountBlock;
 import com.neolights.block.WallControllerBlock;
 import com.neolights.block.WallControllerBlockEntity;
@@ -57,6 +59,17 @@ public final class ModRegistries {
                     .lightLevel(state -> 0))
     );
 
+    // Wireless Motion Sensor ("人体感应器")
+    public static final DeferredBlock<MotionSensorBlock> MOTION_SENSOR_BLOCK = registerBlockWithItem(
+            "motion_sensor",
+            () -> new MotionSensorBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL)
+                    .strength(1.2F, 5.0F)
+                    .sound(SoundType.METAL)
+                    .noOcclusion()
+                    .lightLevel(state -> 0))
+    );
+
     // Universal Pan/Tilt Gimbal Luminaire Mount ("万向灯具云台底座")
     public static final DeferredBlock<SwivelMountBlock> SWIVEL_MOUNT_BLOCK = registerBlockWithItem(
             "swivel_mount",
@@ -95,6 +108,10 @@ public final class ModRegistries {
             BLOCK_ENTITIES.register("wall_controller",
                     () -> BlockEntityType.Builder.of(WallControllerBlockEntity::new, WALL_CONTROLLER_BLOCK.get()).build(null));
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<MotionSensorBlockEntity>> MOTION_SENSOR_BE =
+            BLOCK_ENTITIES.register("motion_sensor",
+                    () -> BlockEntityType.Builder.of(MotionSensorBlockEntity::new, MOTION_SENSOR_BLOCK.get()).build(null));
+
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<LightFixtureBlockEntity>> LIGHT_FIXTURE_BE =
             BLOCK_ENTITIES.register("light_fixture",
                     () -> BlockEntityType.Builder.of(
@@ -115,6 +132,7 @@ public final class ModRegistries {
                     .displayItems((params, output) -> {
                         output.accept(WALL_CONTROLLER_BLOCK.get());
                         output.accept(LIGHT_LINKER_ITEM.get());
+                        output.accept(MOTION_SENSOR_BLOCK.get());
                         output.accept(SWIVEL_MOUNT_BLOCK.get());
                         output.accept(SPOTLIGHT_BLOCK.get());
                         output.accept(PANEL_LIGHT_BLOCK.get());

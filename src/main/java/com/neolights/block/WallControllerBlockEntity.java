@@ -43,6 +43,7 @@ import java.util.Set;
 public class WallControllerBlockEntity extends BlockEntity {
     private ControllerStateSnapshot state = ControllerStateSnapshot.createDefault();
     private final Set<BlockPos> boundFixtures = new LinkedHashSet<>();
+    private final Set<BlockPos> boundSensors = new LinkedHashSet<>();
     private boolean lastRedstonePowered = false;
 
     // Runtime DMX program clock (legacy) & Apple Shortcuts VM
@@ -60,6 +61,60 @@ public class WallControllerBlockEntity extends BlockEntity {
 
     public Set<BlockPos> getBoundFixtures() {
         return Collections.unmodifiableSet(boundFixtures);
+    }
+
+    public Set<BlockPos> getBoundSensors() {
+        return Collections.unmodifiableSet(boundSensors);
+    }
+
+    public boolean hasBoundSensors() {
+        return !boundSensors.isEmpty();
+    }
+
+    public boolean registerSensor(MotionSensorBlockEntity sensorBe) {
+        BlockPos sPos = sensorBe.getBlockPos().immutable();
+        BlockPos oldCtrlPos = sensorBe.getControllerPos();
+        if (this.worldPosition.equals(oldCtrlPos) && boundSensors.contains(sPos)) {
+            boundSensors.remove(sPos);
+            sensorBe.setControllerPos(null);
+            markDirtyAndSync();
+            return false;
+        }
+        if (oldCtrlPos != null && !oldCtrlPos.equals(this.worldPosition)
+                && this.level != null && this.level.isLoaded(oldCtrlPos)
+                && this.level.getBlockEntity(oldCtrlPos) instanceof WallControllerBlockEntity otherCtrl) {
+            otherCtrl.unregisterSensor(sPos);
+        }
+        boundSensors.add(sPos);
+        sensorBe.setControllerPos(this.worldPosition);
+        markDirtyAndSync();
+        return true;
+    }
+
+    public void unregisterSensor(BlockPos sensorPos) {
+        if (boundSensors.remove(sensorPos)) {
+            markDirtyAndSync();
+        }
+    }
+
+    public boolean hasBoundSensorTriggered(ServerLevel serverLevel) {
+        Iterator<BlockPos> it = boundSensors.iterator();
+        boolean pruned = false;
+        boolean anyTriggered = false;
+        while (it.hasNext()) {
+            BlockPos sp = it.next();
+            if (!serverLevel.isLoaded(sp)) continue;
+            if (serverLevel.getBlockEntity(sp) instanceof MotionSensorBlockEntity sensor) {
+                if (sensor.isTriggered()) {
+                    anyTriggered = true;
+                }
+            } else {
+                it.remove();
+                pruned = true;
+            }
+        }
+        if (pruned) markDirtyAndSync();
+        return anyTriggered;
     }
 
     public boolean isMasterOn() {
@@ -681,6 +736,16 @@ public class WallControllerBlockEntity extends BlockEntity {
             list.add(pt);
         }
         tag.put("BoundFixtures", list);
+
+        ListTag sList = new ListTag();
+        for (BlockPos p : boundSensors) {
+            CompoundTag pt = new CompoundTag();
+            pt.putInt("X", p.getX());
+            pt.putInt("Y", p.getY());
+            pt.putInt("Z", p.getZ());
+            sList.add(pt);
+        }
+        tag.put("BoundSensors", sList);
     }
 
     private void readFixturesList(CompoundTag tag) {
@@ -690,6 +755,14 @@ public class WallControllerBlockEntity extends BlockEntity {
             for (int i = 0; i < list.size(); i++) {
                 CompoundTag pt = list.getCompound(i);
                 boundFixtures.add(new BlockPos(pt.getInt("X"), pt.getInt("Y"), pt.getInt("Z")));
+            }
+        }
+        boundSensors.clear();
+        if (tag.contains("BoundSensors", Tag.TAG_LIST)) {
+            ListTag sList = tag.getList("BoundSensors", Tag.TAG_COMPOUND);
+            for (int i = 0; i < sList.size(); i++) {
+                CompoundTag pt = sList.getCompound(i);
+                boundSensors.add(new BlockPos(pt.getInt("X"), pt.getInt("Y"), pt.getInt("Z")));
             }
         }
     }
