@@ -10,4 +10,6 @@ public interface ClientPacketHandler {
     void onOpenControllerGui(BlockPos controllerPos, ControllerStateSnapshot state);
 
     void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload);
+
+    void onOpenShortcutGui(ModNetwork.OpenShortcutGuiPayload payload);
 }

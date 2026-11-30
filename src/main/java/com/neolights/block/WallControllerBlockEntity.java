@@ -8,6 +8,8 @@ import com.neolights.data.LinkageMode;
 import com.neolights.data.ProgramStep;
 import com.neolights.data.ScenePreset;
 import com.neolights.registry.ModRegistries;
+import com.neolights.shortcut.LightingShortcut;
+import com.neolights.shortcut.ShortcutExecutor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -43,11 +45,14 @@ public class WallControllerBlockEntity extends BlockEntity {
     private final Set<BlockPos> boundFixtures = new LinkedHashSet<>();
     private boolean lastRedstonePowered = false;
 
-    // Runtime DMX program clock
+    // Runtime DMX program clock (legacy) & Apple Shortcuts VM
     private int stepTickCounter = 0;
     private int currentStepIndex = 0;
     private final Map<BlockPos, BeamColor> prevCueColors = new HashMap<>();
     private final Map<BlockPos, float[]> prevCueAngles = new HashMap<>();
+
+    private final List<LightingShortcut> shortcuts = new ArrayList<>(LightingShortcut.createDefaultSlots());
+    private final ShortcutExecutor shortcutExecutor = new ShortcutExecutor();
 
     public WallControllerBlockEntity(BlockPos pos, BlockState blockState) {
         super(ModRegistries.WALL_CONTROLLER_BE.get(), pos, blockState);
@@ -74,6 +79,12 @@ public class WallControllerBlockEntity extends BlockEntity {
         if (!(level instanceof ServerLevel serverLevel)) {
             return;
         }
+        // Tick the Apple Shortcuts VM first
+        be.shortcutExecutor.tick(serverLevel, be, be.shortcuts);
+        if (be.shortcutExecutor.isRunning()) {
+            return;
+        }
+
         LightProgram prog = be.state.program();
         if (!be.state.masterOn() || prog == null || !prog.running() || prog.steps().isEmpty()) {
             return;
@@ -230,6 +241,120 @@ public class WallControllerBlockEntity extends BlockEntity {
         return loaded.size();
     }
 
+    public List<LightingShortcut> getShortcuts() {
+        return Collections.unmodifiableList(shortcuts);
+    }
+
+    public ShortcutExecutor getShortcutExecutor() {
+        return shortcutExecutor;
+    }
+
+    public boolean onRedstoneRising(ServerLevel serverLevel) {
+        if (shortcutExecutor.onRedstoneRising(shortcuts)) {
+            this.state = new ControllerStateSnapshot(
+                    true,
+                    state.mainOn(), state.mainBrightness(), state.mainRange(),
+                    state.spotOn(), state.spotBrightness(), state.spotRange(), state.spotBeamVisible(), state.spotColor(),
+                    state.aisleOn(), state.aisleBrightness(), state.aisleRange(),
+                    state.program().withRunning(false), 0, 0, 0, 0
+            );
+            updatePanelBlockLitState(serverLevel);
+            markDirtyAndSync();
+            return true;
+        }
+        return false;
+    }
+
+    public void saveShortcutSlot(ServerLevel serverLevel, int slotIdx, LightingShortcut updated) {
+        int idx = Math.floorMod(slotIdx, LightingShortcut.SLOT_COUNT);
+        ensureShortcutSlots();
+        shortcuts.set(idx, updated.sanitized());
+        if (shortcutExecutor.isRunning() && shortcutExecutor.getActiveSlot() == idx) {
+            shortcutExecutor.startSlot(idx);
+        }
+        markDirtyAndSync();
+    }
+
+    public void startShortcutSlot(ServerLevel serverLevel, int slotIdx) {
+        int idx = Math.floorMod(slotIdx, LightingShortcut.SLOT_COUNT);
+        ensureShortcutSlots();
+        this.state = new ControllerStateSnapshot(
+                true,
+                state.mainOn(), state.mainBrightness(), state.mainRange(),
+                state.spotOn(), state.spotBrightness(), state.spotRange(), state.spotBeamVisible(), state.spotColor(),
+                state.aisleOn(), state.aisleBrightness(), state.aisleRange(),
+                state.program().withRunning(false), 0, 0, 0, 0
+        );
+        shortcutExecutor.startSlot(idx);
+        updatePanelBlockLitState(serverLevel);
+        markDirtyAndSync();
+    }
+
+    public void stopShortcut(ServerLevel serverLevel) {
+        shortcutExecutor.stop();
+        updatePanelBlockLitState(serverLevel);
+        markDirtyAndSync();
+    }
+
+    public void resetShortcutTemplate(ServerLevel serverLevel, int slotIdx) {
+        int idx = Math.floorMod(slotIdx, LightingShortcut.SLOT_COUNT);
+        ensureShortcutSlots();
+        shortcuts.set(idx, LightingShortcut.fromSlotTemplate(idx));
+        if (shortcutExecutor.isRunning() && shortcutExecutor.getActiveSlot() == idx) {
+            shortcutExecutor.stop();
+        }
+        markDirtyAndSync();
+    }
+
+    public List<LightFixtureBlockEntity> getLoadedBoundFixtures(ServerLevel serverLevel) {
+        pruneInvalidFixtures(serverLevel);
+        List<LightFixtureBlockEntity> list = new ArrayList<>();
+        for (BlockPos fp : boundFixtures) {
+            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe && fbe.hasFixture()) {
+                list.add(fbe);
+            }
+        }
+        return list;
+    }
+
+    /**
+     * Applies a ScenePreset from an APPLY_SCENE shortcut card WITHOUT stopping the running shortcut!
+     */
+    public void applySceneFromShortcut(ServerLevel serverLevel, ScenePreset preset) {
+        for (LightFixtureBlockEntity fbe : getLoadedBoundFixtures(serverLevel)) {
+            FixtureCategory cat = fbe.getKind().category();
+            switch (preset) {
+                case ALL_BRIGHT -> {
+                    int b = (cat == FixtureCategory.AMBIENT_AISLE) ? Math.max(state.aisleBrightness(), 6) : 15;
+                    fbe.applyShortcutBrightness(serverLevel, b, 0);
+                }
+                case CINEMA_DIM -> {
+                    if (cat == FixtureCategory.AMBIENT_AISLE) {
+                        fbe.applyShortcutBrightness(serverLevel, 4, 2);
+                    } else {
+                        fbe.applyShortcutPower(serverLevel, 0);
+                    }
+                }
+                case STAGE_SPOT -> {
+                    if (cat == FixtureCategory.MAIN_LIGHT) {
+                        fbe.applyShortcutPower(serverLevel, 0);
+                    } else if (cat == FixtureCategory.SPOTLIGHT) {
+                        fbe.applyShortcutBrightness(serverLevel, 15, 0);
+                    } else {
+                        fbe.applyShortcutBrightness(serverLevel, 4, 2);
+                    }
+                }
+                case ALL_OFF -> fbe.applyShortcutPower(serverLevel, 0);
+            }
+        }
+    }
+
+    private void ensureShortcutSlots() {
+        while (shortcuts.size() < LightingShortcut.SLOT_COUNT) {
+            shortcuts.add(LightingShortcut.fromSlotTemplate(shortcuts.size()));
+        }
+    }
+
     public void toggleMasterPower(ServerLevel serverLevel) {
         ControllerStateSnapshot s = this.state;
         applyUpdatedSnapshot(serverLevel, new ControllerStateSnapshot(
@@ -243,6 +368,7 @@ public class WallControllerBlockEntity extends BlockEntity {
     }
 
     public void applyScenePreset(ServerLevel serverLevel, ScenePreset preset) {
+        shortcutExecutor.stop();
         ControllerStateSnapshot s = this.state;
         // Selecting a manual preset pauses any active DMX program so manual scene takes effect cleanly
         LightProgram pausedProg = s.program().withRunning(false);
@@ -296,6 +422,7 @@ public class WallControllerBlockEntity extends BlockEntity {
     }
 
     public void applyUpdatedSnapshot(ServerLevel serverLevel, ControllerStateSnapshot updated) {
+        shortcutExecutor.stop();
         boolean wasRunning = this.state.program().running();
         this.state = updated.clamped();
         boolean nowRunning = this.state.program().running();
@@ -511,6 +638,12 @@ public class WallControllerBlockEntity extends BlockEntity {
         tag.putBoolean("LastRedstone", lastRedstonePowered);
         tag.putInt("RuntimeStep", currentStepIndex);
         writeFixturesList(tag);
+        ListTag scList = new ListTag();
+        ensureShortcutSlots();
+        for (int i = 0; i < LightingShortcut.SLOT_COUNT; i++) {
+            scList.add(shortcuts.get(i).toNbt());
+        }
+        tag.put("Shortcuts", scList);
     }
 
     @Override
@@ -520,6 +653,14 @@ public class WallControllerBlockEntity extends BlockEntity {
         this.lastRedstonePowered = tag.getBoolean("LastRedstone");
         this.currentStepIndex = tag.getInt("RuntimeStep");
         readFixturesList(tag);
+        this.shortcuts.clear();
+        if (tag.contains("Shortcuts", Tag.TAG_LIST)) {
+            ListTag scList = tag.getList("Shortcuts", Tag.TAG_COMPOUND);
+            for (int i = 0; i < Math.min(scList.size(), LightingShortcut.SLOT_COUNT); i++) {
+                this.shortcuts.add(LightingShortcut.fromNbt(scList.getCompound(i)));
+            }
+        }
+        ensureShortcutSlots();
     }
 
     @Override

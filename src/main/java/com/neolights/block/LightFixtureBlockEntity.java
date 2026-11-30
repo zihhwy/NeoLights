@@ -362,6 +362,88 @@ public class LightFixtureBlockEntity extends BlockEntity {
         }
     }
 
+    /**
+     * Granular Apple Shortcuts action: Power ON / OFF / TOGGLE.
+     */
+    public void applyShortcutPower(ServerLevel serverLevel, int powerMode) {
+        if (!hasFixture()) return;
+        boolean nextOn = switch (powerMode) {
+            case 0 -> false;
+            case 2 -> !this.enabled;
+            default -> true;
+        };
+        if (this.enabled != nextOn) {
+            this.enabled = nextOn;
+            refreshLightField(serverLevel);
+        }
+    }
+
+    /**
+     * Granular Apple Shortcuts action: Brightness & optional Range.
+     */
+    public void applyShortcutBrightness(ServerLevel serverLevel, int newBrightness, int newRange) {
+        if (!hasFixture()) return;
+        int clampedB = Mth.clamp(newBrightness, 1, 15);
+        int clampedR = newRange > 0 ? Mth.clamp(newRange, 1, getKind().maxRange()) : this.range;
+        if (this.brightness != clampedB || this.range != clampedR || !this.enabled) {
+            this.enabled = true;
+            this.brightness = clampedB;
+            this.range = clampedR;
+            refreshLightField(serverLevel);
+        }
+    }
+
+    /**
+     * Granular Apple Shortcuts action: Smooth or instant color transition (fixed / next / random).
+     */
+    public void applyShortcutColor(ServerLevel serverLevel, int colorMode, BeamColor fixedColor,
+                                   boolean smooth, int transitionTicks) {
+        if (!hasFixture()) return;
+        BeamColor prev = this.beamColor;
+        BeamColor next = switch (colorMode) {
+            case 1 -> prev.next();
+            case 2 -> {
+                BeamColor[] vals = BeamColor.values();
+                yield vals[serverLevel.random.nextInt(vals.length)];
+            }
+            default -> fixedColor == null ? prev : fixedColor;
+        };
+        this.beamColor = next;
+        this.animActive = true;
+        this.animFromColor = prev;
+        this.animToColor = next;
+        this.animFromYawOff = this.animToYawOff;
+        this.animFromPitchOff = this.animToPitchOff;
+        this.animStartGameTime = serverLevel.getGameTime();
+        this.animDurationTicks = Math.max(1, transitionTicks);
+        this.animSmooth = smooth;
+        syncToClients();
+    }
+
+    /**
+     * Granular Apple Shortcuts action: Smooth or instant gimbal pan/tilt offset.
+     */
+    public void applyShortcutGimbal(ServerLevel serverLevel, float targetYawOff, float targetPitchOff,
+                                    boolean smooth, int transitionTicks) {
+        if (!hasFixture() || !isGimbalMount()) return;
+        float curYaw = this.animActive ? this.animToYawOff : 0.0F;
+        float curPitch = this.animActive ? this.animToPitchOff : 0.0F;
+        this.animActive = true;
+        this.animFromColor = this.beamColor;
+        this.animToColor = this.beamColor;
+        this.animFromYawOff = curYaw;
+        this.animToYawOff = Mth.clamp(targetYawOff, -75.0F, 75.0F);
+        this.animFromPitchOff = curPitch;
+        this.animToPitchOff = Mth.clamp(targetPitchOff, -60.0F, 60.0F);
+        this.animStartGameTime = serverLevel.getGameTime();
+        this.animDurationTicks = Math.max(1, transitionTicks);
+        this.animSmooth = smooth;
+        if (needsWorldLightRebuild()) {
+            this.lightFieldDirty = true;
+        }
+        syncToClients();
+    }
+
     private boolean needsWorldLightRebuild() {
         boolean effOn = isEnabled();
         if (effOn != lastProjectedEnabled) {

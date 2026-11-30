@@ -57,6 +57,16 @@ public final class NeoLightsClient {
                     mc.setScreen(new SwivelMountScreen(payload));
                 }
             }
+
+            @Override
+            public void onOpenShortcutGui(ModNetwork.OpenShortcutGuiPayload payload) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.screen instanceof ShortcutEditorScreen existing && existing.getControllerPos().equals(payload.pos())) {
+                    existing.updateFromServer(payload);
+                } else {
+                    mc.setScreen(new ShortcutEditorScreen(payload));
+                }
+            }
         });
     }
 

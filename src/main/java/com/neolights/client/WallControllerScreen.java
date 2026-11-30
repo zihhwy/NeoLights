@@ -62,21 +62,19 @@ public class WallControllerScreen extends Screen {
         this.leftPos = (this.width - PANEL_W) / 2;
         this.topPos = (this.height - PANEL_H) / 2;
 
-        // Top Bar: Tab Switchers + Master Power
-        addRenderableWidget(new StyledButton(leftPos + 154, topPos + 7, 68, 18,
+        // Top Bar: Manual Console + Apple Shortcuts Programming Studio + Master Power
+        addRenderableWidget(new StyledButton(leftPos + 140, topPos + 7, 66, 18,
                 Component.literal("🎛 常态场控"),
-                activeTab == 0 ? 0xFF2563EB : 0xFF243042,
+                0xFF2563EB,
                 b -> {
                     activeTab = 0;
                     rebuildWidgets();
                 }));
-        addRenderableWidget(new StyledButton(leftPos + 226, topPos + 7, 74, 18,
-                Component.literal("🎬 灯光编程"),
-                activeTab == 1 ? 0xFF7C3AED : 0xFF243042,
-                b -> {
-                    activeTab = 1;
-                    rebuildWidgets();
-                }));
+        addRenderableWidget(new StyledButton(leftPos + 210, topPos + 7, 90, 18,
+                Component.literal("✨ 快捷指令编程"),
+                0xFF7C3AED,
+                b -> PacketDistributor.sendToServer(ModNetwork.ShortcutActionPayload.simple(
+                        controllerPos, ModNetwork.SHORTCUT_OPEN_STUDIO, 0))));
         addRenderableWidget(new StyledButton(leftPos + PANEL_W - 80, topPos + 7, 72, 18,
                 Component.literal(state.masterOn() ? "总电: 开启" : "总电: 待机"),
                 state.masterOn() ? 0xFF1E6F46 : 0xFF6B2D36,

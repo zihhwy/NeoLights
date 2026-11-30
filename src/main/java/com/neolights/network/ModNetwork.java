@@ -7,6 +7,8 @@ import com.neolights.data.BeamColor;
 import com.neolights.data.ControllerStateSnapshot;
 import com.neolights.data.FixtureKind;
 import com.neolights.data.ScenePreset;
+import com.neolights.shortcut.LightingShortcut;
+import com.neolights.shortcut.ShortcutExecutor;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
@@ -44,6 +46,15 @@ public final class ModNetwork {
     public static final int GIMBAL_SET_GROUP = 3;
     public static final int GIMBAL_DETACH_FIXTURE = 4;
 
+    // Shortcut Studio actions
+    public static final int SHORTCUT_OPEN_STUDIO = 0;
+    public static final int SHORTCUT_SAVE_SLOT = 1;
+    public static final int SHORTCUT_RUN_SLOT = 2;
+    public static final int SHORTCUT_STOP = 3;
+    public static final int SHORTCUT_RESET_SLOT = 4;
+    public static final int SHORTCUT_RETURN_MAIN = 5;
+    public static final int SHORTCUT_POLL_STATUS = 6;
+
     private static volatile ClientPacketHandler clientHandler;
 
     private ModNetwork() {
@@ -55,11 +66,13 @@ public final class ModNetwork {
 
     @SubscribeEvent
     public static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("2");
+        PayloadRegistrar registrar = event.registrar("3");
         registrar.playToClient(OpenControllerGuiPayload.TYPE, OpenControllerGuiPayload.STREAM_CODEC, OpenControllerGuiPayload::handle);
         registrar.playToServer(ControllerActionPayload.TYPE, ControllerActionPayload.STREAM_CODEC, ControllerActionPayload::handle);
         registrar.playToClient(OpenGimbalGuiPayload.TYPE, OpenGimbalGuiPayload.STREAM_CODEC, OpenGimbalGuiPayload::handle);
         registrar.playToServer(GimbalActionPayload.TYPE, GimbalActionPayload.STREAM_CODEC, GimbalActionPayload::handle);
+        registrar.playToClient(OpenShortcutGuiPayload.TYPE, OpenShortcutGuiPayload.STREAM_CODEC, OpenShortcutGuiPayload::handle);
+        registrar.playToServer(ShortcutActionPayload.TYPE, ShortcutActionPayload.STREAM_CODEC, ShortcutActionPayload::handle);
     }
 
     public record OpenControllerGuiPayload(BlockPos pos, ControllerStateSnapshot state) implements CustomPacketPayload {
@@ -365,6 +378,178 @@ public final class ModNetwork {
                     }
                 }
                 PacketDistributor.sendToPlayer(player, OpenGimbalGuiPayload.fromEntity(be));
+            });
+        }
+    }
+
+    /**
+     * Server -> Client: Opens or live-refreshes the Apple Shortcuts-style Lighting Programming Studio.
+     */
+    public record OpenShortcutGuiPayload(
+            BlockPos pos,
+            java.util.List<LightingShortcut> slots,
+            int activeSlot,
+            boolean running,
+            int activeCardIndex,
+            int waitRemaining,
+            int waitTotal,
+            int boundCount
+    ) implements CustomPacketPayload {
+        public static final Type<OpenShortcutGuiPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_shortcut_gui"));
+        public static final StreamCodec<ByteBuf, OpenShortcutGuiPayload> STREAM_CODEC = StreamCodec.of(
+                OpenShortcutGuiPayload::encode,
+                OpenShortcutGuiPayload::decode
+        );
+
+        public static OpenShortcutGuiPayload fromController(WallControllerBlockEntity ctrl, ServerLevel level) {
+            ShortcutExecutor exec = ctrl.getShortcutExecutor();
+            return new OpenShortcutGuiPayload(
+                    ctrl.getBlockPos(),
+                    ctrl.getShortcuts(),
+                    exec.getActiveSlot(),
+                    exec.isRunning(),
+                    exec.getActiveCardIndex(),
+                    exec.getWaitRemaining(),
+                    exec.getWaitTotal(),
+                    ctrl.createSnapshot(level).totalCount()
+            );
+        }
+
+        private static void encode(ByteBuf raw, OpenShortcutGuiPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            int n = Math.min(p.slots.size(), LightingShortcut.SLOT_COUNT);
+            buf.writeVarInt(n);
+            for (int i = 0; i < n; i++) {
+                p.slots.get(i).writeBuf(buf);
+            }
+            buf.writeVarInt(p.activeSlot);
+            buf.writeBoolean(p.running);
+            buf.writeVarInt(p.activeCardIndex);
+            buf.writeVarInt(p.waitRemaining);
+            buf.writeVarInt(p.waitTotal);
+            buf.writeVarInt(p.boundCount);
+        }
+
+        private static OpenShortcutGuiPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            BlockPos pos = buf.readBlockPos();
+            int n = Math.min(buf.readVarInt(), LightingShortcut.SLOT_COUNT);
+            java.util.List<LightingShortcut> list = new java.util.ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                list.add(LightingShortcut.readBuf(buf));
+            }
+            while (list.size() < LightingShortcut.SLOT_COUNT) {
+                list.add(LightingShortcut.fromSlotTemplate(list.size()));
+            }
+            return new OpenShortcutGuiPayload(
+                    pos, list,
+                    buf.readVarInt(),
+                    buf.readBoolean(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    buf.readVarInt()
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(OpenShortcutGuiPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                ClientPacketHandler h = clientHandler;
+                if (h != null) {
+                    h.onOpenShortcutGui(payload);
+                }
+            });
+        }
+    }
+
+    /**
+     * Client -> Server: Saves, runs, stops, resets, or opens the Apple Shortcuts studio.
+     */
+    public record ShortcutActionPayload(
+            BlockPos pos,
+            int action,
+            int slotIndex,
+            LightingShortcut shortcutData
+    ) implements CustomPacketPayload {
+        public static final Type<ShortcutActionPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "shortcut_action"));
+        public static final StreamCodec<ByteBuf, ShortcutActionPayload> STREAM_CODEC = StreamCodec.of(
+                ShortcutActionPayload::encode,
+                ShortcutActionPayload::decode
+        );
+
+        public static ShortcutActionPayload simple(BlockPos pos, int action, int slotIndex) {
+            return new ShortcutActionPayload(pos, action, slotIndex, LightingShortcut.presetRainbowWave());
+        }
+
+        public static ShortcutActionPayload saveSlot(BlockPos pos, int slotIndex, LightingShortcut sc) {
+            return new ShortcutActionPayload(pos, SHORTCUT_SAVE_SLOT, slotIndex, sc);
+        }
+
+        private static void encode(ByteBuf raw, ShortcutActionPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            buf.writeVarInt(p.action);
+            buf.writeVarInt(p.slotIndex);
+            p.shortcutData.writeBuf(buf);
+        }
+
+        private static ShortcutActionPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            return new ShortcutActionPayload(
+                    buf.readBlockPos(),
+                    buf.readVarInt(),
+                    buf.readVarInt(),
+                    LightingShortcut.readBuf(buf)
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(ShortcutActionPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel serverLevel)) {
+                    return;
+                }
+                if (!serverLevel.isLoaded(payload.pos) || player.distanceToSqr(payload.pos.getCenter()) > 128.0D * 128.0D) {
+                    return;
+                }
+                if (!(serverLevel.getBlockEntity(payload.pos) instanceof WallControllerBlockEntity ctrl)) {
+                    return;
+                }
+
+                switch (payload.action) {
+                    case SHORTCUT_SAVE_SLOT -> ctrl.saveShortcutSlot(serverLevel, payload.slotIndex, payload.shortcutData);
+                    case SHORTCUT_RUN_SLOT -> {
+                        ctrl.startShortcutSlot(serverLevel, payload.slotIndex);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.BLOCKS, 0.5F, 1.4F);
+                    }
+                    case SHORTCUT_STOP -> {
+                        ctrl.stopShortcut(serverLevel);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, 0.85F);
+                    }
+                    case SHORTCUT_RESET_SLOT -> {
+                        ctrl.resetShortcutTemplate(serverLevel, payload.slotIndex);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, 1.2F);
+                    }
+                    case SHORTCUT_RETURN_MAIN -> {
+                        PacketDistributor.sendToPlayer(player, new OpenControllerGuiPayload(payload.pos, ctrl.createSnapshot(serverLevel)));
+                        return;
+                    }
+                    default -> {
+                    }
+                }
+                PacketDistributor.sendToPlayer(player, OpenShortcutGuiPayload.fromController(ctrl, serverLevel));
             });
         }
     }

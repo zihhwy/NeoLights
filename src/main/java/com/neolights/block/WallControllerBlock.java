@@ -168,7 +168,9 @@ public class WallControllerBlock extends BaseEntityBlock {
             if (powered != ctrl.wasRedstonePowered()) {
                 ctrl.setRedstonePowered(powered);
                 if (powered) {
-                    ctrl.toggleMasterPower(serverLevel);
+                    if (!ctrl.onRedstoneRising(serverLevel)) {
+                        ctrl.toggleMasterPower(serverLevel);
+                    }
                     level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.6F, ctrl.isMasterOn() ? 1.2F : 0.85F);
                 }
             }
