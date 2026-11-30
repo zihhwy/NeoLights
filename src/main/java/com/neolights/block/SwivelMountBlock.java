@@ -134,7 +134,7 @@ public class SwivelMountBlock extends BaseEntityBlock {
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hitResult) {
         if (stack.getItem() instanceof LightLinkerItem) {
-            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
         }
         if (level.getBlockEntity(pos) instanceof LightFixtureBlockEntity fixtureBe && !fixtureBe.hasFixture()) {
             if (stack.getItem() instanceof BlockItem bi && bi.getBlock() instanceof LightFixtureBlock lfb) {

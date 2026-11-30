@@ -1,6 +1,7 @@
 package com.neolights.block;
 
 import com.mojang.serialization.MapCodec;
+import com.neolights.item.LightLinkerItem;
 import com.neolights.network.ModNetwork;
 import com.neolights.registry.ModRegistries;
 import net.minecraft.core.BlockPos;
@@ -10,7 +11,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -136,6 +139,15 @@ public class WallControllerBlock extends BaseEntityBlock {
                         "§b✔ 壁挂灯光总控已就绪 — 手持【灯光配对控具】先右键本总控，再右键灯具即可分组绑定（或在面板内一键扫描）"), true);
             }
         }
+    }
+
+    @Override
+    protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
+                                              Player player, InteractionHand hand, BlockHitResult hitResult) {
+        if (stack.getItem() instanceof LightLinkerItem) {
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+        }
+        return super.useItemOn(stack, state, level, pos, player, hand, hitResult);
     }
 
     @Override
