@@ -3,8 +3,10 @@ package com.neolights.block;
 import com.neolights.data.BeamColor;
 import com.neolights.data.FixtureKind;
 import com.neolights.registry.ModRegistries;
+import com.neolights.server.FixtureLightNodes;
 import com.neolights.server.LightFieldEngine;
 import com.neolights.util.GimbalMath;
+import com.neolights.util.SpotlightOptics;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -26,6 +28,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Unified BlockEntity for both standalone NeoLights luminaires AND Swivel Gimbal Mounts.
@@ -36,6 +39,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
     private boolean enabled = true;
     private int brightness = 15;
     private int range = 28;
+    private int beamAngle = SpotlightOptics.DEFAULT_ANGLE;
     private boolean showVolumetricBeam = true;
     private BeamColor beamColor = BeamColor.COOL_WHITE;
     private int groupId = 0;
@@ -120,6 +124,10 @@ public class LightFixtureBlockEntity extends BlockEntity {
         return brightness;
     }
 
+    public int getBeamAngle() {
+        return beamAngle;
+    }
+
     public int getRange() {
         return range;
     }
@@ -170,6 +178,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
         this.enabled = true;
         this.brightness = kind.defaultBrightness();
         this.range = kind.defaultRange();
+        this.beamAngle = SpotlightOptics.DEFAULT_ANGLE;
         this.showVolumetricBeam = true;
         this.beamColor = kind == FixtureKind.AISLE_STEP_LIGHT ? BeamColor.WARM_GOLD : BeamColor.COOL_WHITE;
         this.baseYaw = 0.0F;
@@ -194,8 +203,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
             return ItemStack.EMPTY;
         }
         ItemStack drop = stackForKind(this.mountedKind);
-        LightFieldEngine.clearNodes(serverLevel, this.projectedNodes);
-        this.projectedNodes.clear();
+        clearLightField(serverLevel);
         if (this.controllerPos != null && serverLevel.isLoaded(this.controllerPos)
                 && serverLevel.getBlockEntity(this.controllerPos) instanceof WallControllerBlockEntity ctrl) {
             ctrl.unregisterFixture(this.worldPosition);
@@ -452,7 +460,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
         if (!effOn) {
             return false;
         }
-        if (Math.abs(this.brightness - lastProjectedBrightness) >= 2
+        if (this.brightness != lastProjectedBrightness
                 || this.range != lastProjectedRange) {
             return true;
         }
@@ -460,9 +468,34 @@ public class LightFixtureBlockEntity extends BlockEntity {
         return lastProjectedAim.lengthSqr() < 0.5D || curAim.dot(lastProjectedAim) < 0.985D;
     }
 
-    public void togglePower() {
-        if (!hasFixture()) return;
-        applyCircuitState(!this.enabled, this.brightness, this.range, this.showVolumetricBeam, this.beamColor);
+    public void setLocalPower(ServerLevel level, boolean on) {
+        if (enabled != on) {
+            enabled = on;
+            refreshLightField(level);
+        }
+    }
+
+    public void setLocalBrightness(int value) {
+        int next = Mth.clamp(value, 1, 15);
+        if (brightness != next) {
+            brightness = next;
+            onLocalOpticsChanged();
+        }
+    }
+
+    public void setBeamAngle(int degrees) {
+        int next = SpotlightOptics.clampAngle(degrees);
+        if (getKind() == FixtureKind.SPOTLIGHT && beamAngle != next) {
+            beamAngle = next;
+            onLocalOpticsChanged();
+        }
+    }
+
+    private void onLocalOpticsChanged() {
+        if (isEnabled()) {
+            lightFieldDirty = true;
+        }
+        syncToClients();
     }
 
     public BeamColor cycleBeamColor() {
@@ -483,20 +516,16 @@ public class LightFixtureBlockEntity extends BlockEntity {
     }
 
     public void refreshLightField(ServerLevel serverLevel) {
-        LightFieldEngine.clearNodes(serverLevel, this.projectedNodes);
-        this.projectedNodes.clear();
-
         updateLitBlockProperty(serverLevel);
 
         boolean effOn = isEnabled();
         Vec3 curAim = getCurrentServerAimVector();
-        if (effOn) {
-            List<BlockPos> placed = LightFieldEngine.projectLightField(
-                    serverLevel, this.worldPosition, getFacing(), curAim,
-                    getKind(), true, this.brightness, this.range
-            );
-            this.projectedNodes.addAll(placed);
-        }
+        Map<BlockPos, Integer> levels = effOn ? LightFieldEngine.computeLightField(
+                serverLevel, worldPosition, getFacing(), curAim, getKind(), brightness, range, beamAngle, isGimbalMount()
+        ) : Map.of();
+        FixtureLightNodes.get(serverLevel).replace(serverLevel, worldPosition, projectedNodes, levels);
+        projectedNodes.clear();
+        projectedNodes.addAll(levels.keySet());
 
         this.lastProjectedEnabled = effOn;
         this.lastProjectedBrightness = this.brightness;
@@ -505,6 +534,11 @@ public class LightFixtureBlockEntity extends BlockEntity {
         this.lightFieldDirty = false;
 
         syncToClients();
+    }
+
+    private void clearLightField(ServerLevel serverLevel) {
+        FixtureLightNodes.get(serverLevel).replace(serverLevel, worldPosition, projectedNodes, Map.of());
+        projectedNodes.clear();
     }
 
     public void syncToClients() {
@@ -516,8 +550,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
     }
 
     public void onBroken(ServerLevel serverLevel) {
-        LightFieldEngine.clearNodes(serverLevel, this.projectedNodes);
-        this.projectedNodes.clear();
+        clearLightField(serverLevel);
         if (this.controllerPos != null && serverLevel.isLoaded(this.controllerPos)
                 && serverLevel.getBlockEntity(this.controllerPos) instanceof WallControllerBlockEntity ctrl) {
             ctrl.unregisterFixture(this.worldPosition);
@@ -546,17 +579,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
             be.healTicker++;
             if (be.healTicker >= 60) {
                 be.healTicker = 0;
-                Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
-                int effLight = be.getKind() == FixtureKind.AISLE_STEP_LIGHT
-                        ? Math.min(be.brightness, 8)
-                        : Mth.clamp(be.brightness, 1, 15);
-                for (BlockPos np : be.projectedNodes) {
-                    if (serverLevel.isLoaded(np) && serverLevel.getBlockState(np).isAir()) {
-                        serverLevel.setBlock(np,
-                                nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, effLight),
-                                Block.UPDATE_ALL);
-                    }
-                }
+                FixtureLightNodes.get(serverLevel).restore(serverLevel, be.projectedNodes);
             }
         }
     }
@@ -580,6 +603,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
         tag.putBoolean("Enabled", enabled);
         tag.putInt("Brightness", brightness);
         tag.putInt("Range", range);
+        tag.putInt("BeamAngle", beamAngle);
         tag.putBoolean("VolumetricBeam", showVolumetricBeam);
         tag.putString("BeamColor", beamColor.name());
         tag.putInt("GroupId", groupId);
@@ -620,6 +644,8 @@ public class LightFixtureBlockEntity extends BlockEntity {
         this.enabled = !tag.contains("Enabled") || tag.getBoolean("Enabled");
         this.brightness = tag.contains("Brightness") ? Mth.clamp(tag.getInt("Brightness"), 1, 15) : 15;
         this.range = tag.contains("Range") ? Mth.clamp(tag.getInt("Range"), 1, 56) : 28;
+        this.beamAngle = tag.contains("BeamAngle", Tag.TAG_ANY_NUMERIC)
+                ? SpotlightOptics.clampAngle(tag.getInt("BeamAngle")) : SpotlightOptics.DEFAULT_ANGLE;
         this.showVolumetricBeam = !tag.contains("VolumetricBeam") || tag.getBoolean("VolumetricBeam");
         this.beamColor = BeamColor.fromName(tag.getString("BeamColor"));
         this.groupId = tag.contains("GroupId") ? Math.floorMod(tag.getInt("GroupId"), 4) : 0;

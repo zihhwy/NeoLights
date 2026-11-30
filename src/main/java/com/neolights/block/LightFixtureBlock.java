@@ -4,11 +4,13 @@ import com.mojang.serialization.MapCodec;
 import com.neolights.data.BeamColor;
 import com.neolights.data.FixtureKind;
 import com.neolights.item.LightLinkerItem;
+import com.neolights.network.ModNetwork;
 import com.neolights.registry.ModRegistries;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -39,6 +41,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -231,14 +234,9 @@ public class LightFixtureBlock extends BaseEntityBlock {
                     return InteractionResult.CONSUME;
                 }
             }
-            fixtureBe.togglePower();
-            boolean nowOn = fixtureBe.isEnabled();
-            level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, nowOn ? 1.2F : 0.85F);
-            player.displayClientMessage(Component.literal(
-                    (nowOn ? "§a☀ 已开启 " : "§7🌙 已关闭 ") + kind.displayName()
-                            + " §8(亮度 " + fixtureBe.getBrightness() + " / 射程 " + fixtureBe.getRange() + "格)"),
-                    true
-            );
+            if (player instanceof ServerPlayer serverPlayer) {
+                PacketDistributor.sendToPlayer(serverPlayer, ModNetwork.OpenFixtureGuiPayload.fromEntity(fixtureBe));
+            }
         }
         return InteractionResult.CONSUME;
     }
@@ -266,11 +264,12 @@ public class LightFixtureBlock extends BaseEntityBlock {
     public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltipComponents, TooltipFlag tooltipFlag) {
         tooltipComponents.add(Component.literal("§7所属回路: §b" + kind.category().label()
                 + " §7| 最大射程: §e" + kind.maxRange() + " 格"));
+        tooltipComponents.add(Component.translatable("tooltip.neolights.fixture_controls"));
         tooltipComponents.add(Component.literal("§8• 仅沿发射方向照亮前方目标，安装面保持暗场不泛光"));
         if (supportsRotationFlip()) {
             tooltipComponents.add(Component.literal("§b• 下蹲放置可切换横/纵方向（已放置后 Shift+右键 也可原地旋转 90°）"));
         } else if (kind == FixtureKind.SPOTLIGHT) {
-            tooltipComponents.add(Component.literal("§8• 空手右键单独开关 | Shift+右键切换射灯色温"));
+            tooltipComponents.add(Component.translatable("tooltip.neolights.spotlight_color"));
         }
     }
 

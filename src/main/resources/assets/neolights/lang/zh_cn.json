@@ -9,5 +9,20 @@
   "block.neolights.linear_tube": "线性洗墙长条灯带",
   "block.neolights.aisle_step_light": "过道地脚氛围导引灯",
   "block.neolights.light_node": "空气光源节点",
-  "item.neolights.light_linker": "灯光配对控具"
+  "item.neolights.light_linker": "灯光配对控具",
+  "gui.neolights.fixture.title": "单灯设置",
+  "gui.neolights.fixture.gimbal": "云台灯具设置",
+  "gui.neolights.fixture.on": "已开启 · 点击关闭",
+  "gui.neolights.fixture.off": "已关闭 · 点击开启",
+  "gui.neolights.fixture.brightness": "亮度 %s / 15",
+  "gui.neolights.fixture.spread": "聚散度 %s°",
+  "gui.neolights.fixture.color": "色温 · %s",
+  "gui.neolights.fixture.group": "联动分组 %s",
+  "gui.neolights.fixture.pitch": "俯仰倾角",
+  "gui.neolights.fixture.yaw": "水平偏航角",
+  "gui.neolights.fixture.aim": "对准视线落点",
+  "gui.neolights.fixture.center": "回正",
+  "gui.neolights.fixture.detach": "拆下灯具",
+  "tooltip.neolights.fixture_controls": "空手右键打开单灯开关与亮度设置",
+  "tooltip.neolights.spotlight_color": "Shift + 右键切换射灯色温"
 }

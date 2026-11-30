@@ -9,6 +9,7 @@ import com.neolights.block.LightFixtureBlock;
 import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.data.FixtureKind;
 import com.neolights.data.StepMount;
+import com.neolights.util.SpotlightOptics;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -19,12 +20,18 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Renders:
@@ -37,6 +44,22 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
             ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "textures/entity/beam_glow.png");
     private static final ResourceLocation HOUSING_TEX =
             ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "textures/block/housing_dark.png");
+
+    private static final int BEAM_SEGMENTS = 24;
+    private static final float[] SHELL_RADII = {0.48F, 0.76F, 1.0F};
+    private static final float[] SHELL_OPACITY = {1.0F, 0.63F, 0.26F};
+    private static final float[] DEPTHS = {0.0F, 0.08F, 0.25F, 0.53F, 0.78F, 1.0F};
+    private static final float[] DEPTH_OPACITY = {0.76F, 1.0F, 0.78F, 0.49F, 0.22F, 0.0F};
+    private static final Vec3[] RADIAL_DIRECTIONS = new Vec3[BEAM_SEGMENTS];
+
+    static {
+        for (int segment = 0; segment < BEAM_SEGMENTS; segment++) {
+            double angle = segment * (2.0D * Math.PI / BEAM_SEGMENTS);
+            RADIAL_DIRECTIONS[segment] = new Vec3(Math.cos(angle), 0, Math.sin(angle));
+        }
+    }
+
+    private final Map<LightFixtureBlockEntity, BeamClip> beamClips = new WeakHashMap<>();
 
     public LightFixtureRenderer(BlockEntityRendererProvider.Context ctx) {
     }
@@ -60,7 +83,7 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         int r = (argb >>> 16) & 0xFF;
         int g = (argb >>> 8) & 0xFF;
         int b = argb & 0xFF;
-        float dimRatio = on ? Mth.clamp(be.getBrightness() / 15.0F, 0.28F, 1.0F) : 0.0F;
+        float dimRatio = on ? be.getBrightness() / 15.0F : 0.0F;
 
         if (isGimbal) {
             renderGimbalAssembly(be, kind, mountFacing, on, r, g, b, dimRatio, partialTick,
@@ -124,36 +147,35 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
                 }
             }
             case HIGHBAY_LIGHT -> drawEmissiveFace(solidGlow, pose, -0.26F, 0.26F, -0.26F, 0.26F, -0.30F, r, g, b, (int) (250 * dimRatio));
-            case SPOTLIGHT -> drawEmissiveFace(solidGlow, pose, -0.18F, 0.18F, -0.18F, 0.18F, 0.19F, r, g, b, 255);
+            case SPOTLIGHT -> drawEmissiveFace(solidGlow, pose, -0.18F, 0.18F, -0.18F, 0.18F, 0.19F,
+                    r, g, b, Math.round(255 * dimRatio));
         }
+        poseStack.popPose();
 
         if (kind == FixtureKind.SPOTLIGHT && be.isShowVolumetricBeam()) {
-            Vec3 axisAim = new Vec3(mountFacing.getStepX(), mountFacing.getStepY(), mountFacing.getStepZ());
-            float beamLen = measureBeamDistanceVec(be.getLevel(), be.getBlockPos(), axisAim, Math.min(be.getRange(), 38));
-            if (beamLen > 0.6F) {
-                VertexConsumer beamVc = bufferSource.getBuffer(RenderType.entityTranslucent(GLOW_TEX));
-                float r0 = 0.16F;
-                float r1 = Math.min(3.6F, 0.22F + beamLen * 0.11F);
-                int alphaNear = Math.round(66 * dimRatio);
-                renderVolumetricCone(beamVc, pose, 0.19F, beamLen, r0, r1, r, g, b, alphaNear);
-            }
+            Vec3 aim = be.getClientRenderAimVector(partialTick);
+            Quaternionf rotation = beamRotation(aim);
+            poseStack.pushPose();
+            poseStack.translate(0.5F, 0.5F, 0.5F);
+            poseStack.mulPose(rotation);
+            renderSpotlight(be, poseStack.last().pose(), bufferSource, Vec3.atCenterOf(be.getBlockPos()),
+                    aim, rotation, SpotlightOptics.STANDALONE_LENS_Y, SpotlightOptics.STANDALONE_LENS_RADIUS,
+                    r, g, b, dimRatio);
+            poseStack.popPose();
         }
-
-        poseStack.popPose();
     }
 
     private void renderGimbalAssembly(LightFixtureBlockEntity be, FixtureKind kind, Direction mountFacing,
                                       boolean on, int r, int g, int b, float dimRatio, float partialTick,
                                       PoseStack poseStack, MultiBufferSource bufferSource, int packedLight) {
         Vec3 aim = be.getClientRenderAimVector(partialTick);
-        Quaternionf aimRot = new Quaternionf().rotationTo(0.0F, 1.0F, 0.0F,
-                (float) aim.x, (float) aim.y, (float) aim.z);
+        Quaternionf aimRot = beamRotation(aim);
 
         poseStack.pushPose();
         // Pivot inside the U-shaped gimbal bracket slightly offset from the mounting wall
-        float pivotX = 0.5F + mountFacing.getStepX() * -0.06F;
-        float pivotY = 0.5F + mountFacing.getStepY() * -0.06F;
-        float pivotZ = 0.5F + mountFacing.getStepZ() * -0.06F;
+        float pivotX = 0.5F - mountFacing.getStepX() * SpotlightOptics.MOUNT_PIVOT_INSET;
+        float pivotY = 0.5F - mountFacing.getStepY() * SpotlightOptics.MOUNT_PIVOT_INSET;
+        float pivotZ = 0.5F - mountFacing.getStepZ() * SpotlightOptics.MOUNT_PIVOT_INSET;
         poseStack.translate(pivotX, pivotY, pivotZ);
         poseStack.mulPose(aimRot);
 
@@ -172,17 +194,13 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         if (on) {
             VertexConsumer glowVc = bufferSource.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX));
             float lensHalf = halfW - 0.02F;
-            drawEmissiveFace(glowVc, pose, -lensHalf, lensHalf, -lensHalf, lensHalf, yFront + 0.024F, r, g, b, 255);
+            drawEmissiveFace(glowVc, pose, -lensHalf, lensHalf, -lensHalf, lensHalf, yFront + 0.024F,
+                    r, g, b, Math.round(255 * dimRatio));
 
             if (kind == FixtureKind.SPOTLIGHT && be.isShowVolumetricBeam()) {
-                float beamLen = measureBeamDistanceVec(be.getLevel(), be.getBlockPos(), aim, Math.min(be.getRange(), 42));
-                if (beamLen > 0.55F) {
-                    VertexConsumer beamVc = bufferSource.getBuffer(RenderType.entityTranslucent(GLOW_TEX));
-                    float r0 = 0.15F;
-                    float r1 = Math.min(3.8F, 0.20F + beamLen * 0.105F);
-                    int alphaNear = Math.round(68 * dimRatio);
-                    renderVolumetricCone(beamVc, pose, yFront + 0.025F, beamLen, r0, r1, r, g, b, alphaNear);
-                }
+                Vec3 pivot = Vec3.atLowerCornerOf(be.getBlockPos()).add(pivotX, pivotY, pivotZ);
+                renderSpotlight(be, pose, bufferSource, pivot, aim, aimRot,
+                        SpotlightOptics.GIMBAL_LENS_Y, SpotlightOptics.GIMBAL_LENS_RADIUS, r, g, b, dimRatio);
             }
         } else {
             // Matte dark off-state lens
@@ -219,30 +237,102 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         }
     }
 
-    private static float measureBeamDistanceVec(Level level, BlockPos origin, Vec3 unitAim, int maxDist) {
+    private static Quaternionf beamRotation(Vec3 aim) {
+        return new Quaternionf().rotationTo(0.0F, 1.0F, 0.0F, (float) aim.x, (float) aim.y, (float) aim.z);
+    }
+
+    private void renderSpotlight(LightFixtureBlockEntity be, Matrix4f pose, MultiBufferSource buffers,
+                                 Vec3 pivot, Vec3 aim, Quaternionf rotation, float lensY, float lensRadius,
+                                 int r, int g, int b, float dimRatio) {
+        Level level = be.getLevel();
         if (level == null) {
-            return maxDist;
+            return;
         }
-        Vec3 start = Vec3.atCenterOf(origin);
-        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
-        int steps = maxDist * 2;
-        for (int i = 1; i <= steps; i++) {
-            float d = i * 0.5F;
-            mp.set(Mth.floor(start.x + unitAim.x * d),
-                    Mth.floor(start.y + unitAim.y * d),
-                    Mth.floor(start.z + unitAim.z * d));
-            if (mp.equals(origin)) {
-                continue;
-            }
-            if (!level.isLoaded(mp)) {
-                return Math.max(0.4F, d - 0.3F);
-            }
-            BlockState bs = level.getBlockState(mp);
-            if (!bs.isAir() && (bs.canOcclude() || !bs.getCollisionShape(level, mp).isEmpty())) {
-                return Math.max(0.4F, d - 0.35F);
+        int angle = be.getBeamAngle();
+        int range = be.getRange();
+        float slope = (float) SpotlightOptics.slope(angle);
+        long tick = level.getGameTime();
+        BeamClip clip = beamClips.get(be);
+        // Retrace occasionally for block edits and whenever the moving head changes direction.
+        if (clip == null || clip.angle() != angle || clip.range() != range
+                || tick - clip.tick() >= 5 || clip.aim().dot(aim) < 0.99997D) {
+            clip = new BeamClip(aim, angle, range, tick,
+                    clipShells(be, level, pivot, aim, rotation, lensY, lensRadius, slope));
+            beamClips.put(be, clip);
+        }
+
+        VertexConsumer buffer = buffers.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX, false));
+        float opacity = 76.0F * (float) Math.pow(dimRatio, 0.82D);
+        for (int shell = 0; shell < SHELL_RADII.length; shell++) {
+            float radius = SHELL_RADII[shell];
+            float[] lengths = clip.lengths()[shell];
+            float tint = shell == 0 ? 0.22F : 0.0F;
+            int red = Math.round(Mth.lerp(tint, r, 255));
+            int green = Math.round(Mth.lerp(tint, g, 255));
+            int blue = Math.round(Mth.lerp(tint, b, 255));
+            for (int segment = 0; segment < BEAM_SEGMENTS; segment++) {
+                int next = (segment + 1) % BEAM_SEGMENTS;
+                float lengthA = lengths[segment];
+                float lengthB = lengths[next];
+                if (lengthA <= 0.05F && lengthB <= 0.05F) {
+                    continue;
+                }
+                Vec3 a = RADIAL_DIRECTIONS[segment];
+                Vec3 c = RADIAL_DIRECTIONS[next];
+                float alpha = opacity * SHELL_OPACITY[shell];
+                for (int ring = 0; ring < DEPTHS.length - 1; ring++) {
+                    putBeamVertex(buffer, pose, a, lensY, lensRadius, slope, radius, lengthA, ring, red, green, blue, alpha);
+                    putBeamVertex(buffer, pose, c, lensY, lensRadius, slope, radius, lengthB, ring, red, green, blue, alpha);
+                    putBeamVertex(buffer, pose, c, lensY, lensRadius, slope, radius, lengthB, ring + 1, red, green, blue, alpha);
+                    putBeamVertex(buffer, pose, a, lensY, lensRadius, slope, radius, lengthA, ring + 1, red, green, blue, alpha);
+                }
             }
         }
-        return maxDist;
+    }
+
+    private static float[][] clipShells(LightFixtureBlockEntity be, Level level, Vec3 pivot, Vec3 aim,
+                                        Quaternionf rotation, float lensY, float lensRadius, float slope) {
+        float[][] lengths = new float[SHELL_RADII.length][BEAM_SEGMENTS];
+        Direction facing = be.getFacing();
+        Vec3 mountNormal = new Vec3(facing.getStepX(), facing.getStepY(), facing.getStepZ());
+        Vec3 lens = pivot.add(aim.scale(lensY));
+        for (int shell = 0; shell < SHELL_RADII.length; shell++) {
+            float radius = SHELL_RADII[shell];
+            for (int segment = 0; segment < BEAM_SEGMENTS; segment++) {
+                Vec3 local = RADIAL_DIRECTIONS[segment];
+                Vector3f rotated = rotation.transform(new Vector3f((float) local.x, 0, (float) local.z));
+                Vec3 radial = new Vec3(rotated.x, rotated.y, rotated.z);
+                Vec3 ray = aim.add(radial.scale(radius * slope));
+                if (ray.dot(mountNormal) < 0.08D) {
+                    continue;
+                }
+                Vec3 from = lens.add(radial.scale(radius * lensRadius));
+                Vec3 to = from.add(ray.normalize().scale(be.getRange()));
+                lengths[shell][segment] = (float) (traceBeam(level, be.getBlockPos(), from, to) / ray.length());
+            }
+        }
+        return lengths;
+    }
+
+    private static double traceBeam(Level level, BlockPos fixturePos, Vec3 from, Vec3 to) {
+        double fullLength = from.distanceTo(to);
+        return BlockGetter.traverseBlocks(from, to, level, (world, pos) -> {
+            if (pos.equals(fixturePos)) {
+                return null;
+            }
+            if (!world.hasChunkAt(pos)) {
+                return Math.clamp(from.distanceTo(Vec3.atCenterOf(pos)) - 1.0D, 0.0D, fullLength);
+            }
+            BlockState block = world.getBlockState(pos);
+            if (block.isAir()) {
+                return null;
+            }
+            BlockHitResult hit = block.getCollisionShape(world, pos).clip(from, to, pos);
+            return hit == null ? null : Math.max(0.0D, from.distanceTo(hit.getLocation()) - 0.02D);
+        }, world -> fullLength);
+    }
+
+    private record BeamClip(Vec3 aim, int angle, int range, long tick, float[][] lengths) {
     }
 
     private static void drawBox(VertexConsumer vc, Matrix4f pose,
@@ -293,53 +383,22 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
                 .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
     }
 
-    private static void renderVolumetricCone(VertexConsumer vc, Matrix4f pose,
-                                             float yStart, float yEnd, float r0, float r1,
-                                             int r, int g, int b, int alphaNear) {
-        int segments = 10;
-        int light = LightTexture.FULL_BRIGHT;
-        for (int i = 0; i < segments; i++) {
-            double a0 = (i * Math.PI * 2.0D) / segments;
-            double a1 = ((i + 1) * Math.PI * 2.0D) / segments;
-            float cos0 = (float) Math.cos(a0), sin0 = (float) Math.sin(a0);
-            float cos1 = (float) Math.cos(a1), sin1 = (float) Math.sin(a1);
-
-            putBeamQuad(vc, pose,
-                    cos0 * r0, yStart, sin0 * r0, alphaNear,
-                    cos1 * r0, yStart, sin1 * r0, alphaNear,
-                    cos1 * r1, yEnd, sin1 * r1, 0,
-                    cos0 * r1, yEnd, sin0 * r1, 0,
-                    r, g, b, light);
-            putBeamQuad(vc, pose,
-                    cos1 * r0, yStart, sin1 * r0, alphaNear / 2,
-                    cos0 * r0, yStart, sin0 * r0, alphaNear / 2,
-                    cos0 * r1, yEnd, sin0 * r1, 0,
-                    cos1 * r1, yEnd, sin1 * r1, 0,
-                    r, g, b, light);
-        }
-    }
-
-    private static void putBeamQuad(VertexConsumer vc, Matrix4f pose,
-                                    float ax, float ay, float az, int aa,
-                                    float bx, float by, float bz, int ba,
-                                    float cx, float cy, float cz, int ca,
-                                    float dx, float dy, float dz, int da,
-                                    int r, int g, int b, int light) {
-        vc.addVertex(pose, ax, ay, az).setColor(r, g, b, aa).setUv(0, 0)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
-        vc.addVertex(pose, bx, by, bz).setColor(r, g, b, ba).setUv(1, 0)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
-        vc.addVertex(pose, cx, cy, cz).setColor(r, g, b, ca).setUv(1, 1)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
-        vc.addVertex(pose, dx, dy, dz).setColor(r, g, b, da).setUv(0, 1)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
+    private static void putBeamVertex(VertexConsumer buffer, Matrix4f pose, Vec3 radial, float lensY,
+                                      float lensRadius, float slope, float shellRadius, float length,
+                                      int ring, int r, int g, int b, float opacity) {
+        float depth = length * DEPTHS[ring];
+        float radius = shellRadius * (lensRadius + depth * slope);
+        int alpha = Math.round(opacity * DEPTH_OPACITY[ring] * Math.min(1.0F, length));
+        buffer.addVertex(pose, (float) radial.x * radius, lensY + depth, (float) radial.z * radius)
+                .setColor(r, g, b, alpha).setUv(0.5F, 0.5F).setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(LightTexture.FULL_BRIGHT).setNormal(0, 1, 0);
     }
 
     @Override
     public AABB getRenderBoundingBox(LightFixtureBlockEntity be) {
         BlockPos p = be.getBlockPos();
         if (be.hasFixture() && be.getKind() == FixtureKind.SPOTLIGHT && be.isEnabled() && be.isShowVolumetricBeam()) {
-            double rad = Math.min(44.0D, be.getRange() + 3.0D);
+            double rad = be.getRange() + 1.0D;
             return new AABB(p.getX() - rad, p.getY() - rad, p.getZ() - rad,
                     p.getX() + 1 + rad, p.getY() + 1 + rad, p.getZ() + 1 + rad);
         }

@@ -1,21 +1,18 @@
 package com.neolights.server;
 
-import com.neolights.block.AirLightNodeBlock;
 import com.neolights.data.FixtureKind;
 import com.neolights.registry.ModRegistries;
+import com.neolights.util.SpotlightOptics;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * Forward-Only Surface-Impact & Cut-Off Light Projection Engine.
@@ -28,25 +25,10 @@ public final class LightFieldEngine {
     private LightFieldEngine() {
     }
 
-    public static void clearNodes(ServerLevel level, List<BlockPos> previousNodes) {
-        if (previousNodes == null || previousNodes.isEmpty()) {
-            return;
-        }
-        Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
-        for (BlockPos p : previousNodes) {
-            if (level.isLoaded(p) && level.getBlockState(p).is(nodeBlock)) {
-                level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-            }
-        }
-    }
-
-    public static List<BlockPos> projectLightField(ServerLevel level, BlockPos fixturePos,
-                                                   Direction mountFace, Vec3 aimDir,
-                                                   FixtureKind kind, boolean enabled,
-                                                   int brightness, int rangeBlocks) {
-        if (!enabled || brightness <= 0 || rangeBlocks <= 0 || kind == null) {
-            return List.of();
-        }
+    public static Map<BlockPos, Integer> computeLightField(ServerLevel level, BlockPos fixturePos,
+                                                            Direction mountFace, Vec3 aimDir, FixtureKind kind,
+                                                            int brightness, int rangeBlocks, int beamAngle,
+                                                            boolean gimbal) {
         int clampedLight = Mth.clamp(brightness, 1, 15);
         int clampedRange = Mth.clamp(rangeBlocks, 1, kind.maxRange());
 
@@ -54,39 +36,26 @@ public final class LightFieldEngine {
                 ? new Vec3(mountFace.getStepX(), mountFace.getStepY(), mountFace.getStepZ())
                 : aimDir.normalize();
 
-        Set<BlockPos> targetNodes = computeCandidatePositions(level, fixturePos, mountFace, unitAim, kind, clampedRange);
-        if (targetNodes.isEmpty()) {
-            return List.of();
-        }
-
+        Map<BlockPos, Double> candidates = computeCandidatePositions(
+                level, fixturePos, mountFace, unitAim, kind, clampedRange, beamAngle, gimbal);
+        Map<BlockPos, Integer> levels = new LinkedHashMap<>();
         Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
-        int effectiveLight = kind == FixtureKind.AISLE_STEP_LIGHT ? Math.min(clampedLight, 8) : clampedLight;
-        BlockState desiredNodeState = nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, effectiveLight);
-        List<BlockPos> placed = new ArrayList<>(targetNodes.size());
-
-        for (BlockPos candidate : targetNodes) {
-            if (candidate.equals(fixturePos) || !level.isLoaded(candidate)) {
-                continue;
-            }
-            BlockState existing = level.getBlockState(candidate);
-            if (existing.isAir()) {
-                level.setBlock(candidate, desiredNodeState, Block.UPDATE_ALL);
-                placed.add(candidate.immutable());
-            } else if (existing.is(nodeBlock)) {
-                int curLvl = existing.getValue(AirLightNodeBlock.LEVEL);
-                if (curLvl < effectiveLight) {
-                    level.setBlock(candidate, desiredNodeState, Block.UPDATE_ALL);
+        candidates.forEach((candidate, weight) -> {
+            if (!candidate.equals(fixturePos) && level.isLoaded(candidate)) {
+                BlockState existing = level.getBlockState(candidate);
+                if (existing.isAir() || existing.is(nodeBlock)) {
+                    levels.put(candidate, Math.max(1, (int) Math.round(clampedLight * weight)));
                 }
-                placed.add(candidate.immutable());
             }
-        }
-        return placed;
+        });
+        return levels;
     }
 
-    private static Set<BlockPos> computeCandidatePositions(ServerLevel level, BlockPos origin,
-                                                           Direction mountFace, Vec3 aimDir,
-                                                           FixtureKind kind, int range) {
-        Set<BlockPos> result = new LinkedHashSet<>();
+    private static Map<BlockPos, Double> computeCandidatePositions(ServerLevel level, BlockPos origin,
+                                                                   Direction mountFace, Vec3 aimDir,
+                                                                   FixtureKind kind, int range, int beamAngle,
+                                                                   boolean gimbal) {
+        Map<BlockPos, Double> result = new LinkedHashMap<>();
         Vec3 mountNormal = new Vec3(mountFace.getStepX(), mountFace.getStepY(), mountFace.getStepZ());
         Vec3 start = Vec3.atCenterOf(origin).add(mountNormal.scale(0.38D));
 
@@ -97,13 +66,23 @@ public final class LightFieldEngine {
 
         switch (kind) {
             case SPOTLIGHT -> {
-                // Tight theatrical spotlight: illuminates ONLY the forward impact spot where the beam strikes!
-                addImpactRay(level, origin, start, mountNormal, aimDir, range, result);
-                double spread = 0.11D;
-                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(spread)).normalize(), range, result);
-                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(-spread)).normalize(), range, result);
-                addImpactRay(level, origin, start, mountNormal, aimDir.add(vAxis.scale(spread)).normalize(), range, result);
-                addImpactRay(level, origin, start, mountNormal, aimDir.add(vAxis.scale(-spread)).normalize(), range, result);
+                Vec3 lens = SpotlightOptics.lensPosition(origin, mountFace, aimDir, gimbal);
+                double lensRadius = gimbal ? SpotlightOptics.GIMBAL_LENS_RADIUS : SpotlightOptics.STANDALONE_LENS_RADIUS;
+                addImpactRay(level, origin, lens, mountNormal, aimDir, range, result);
+                double slope = SpotlightOptics.slope(beamAngle);
+                int[] rayCounts = {6, 12, 18, 24};
+                for (int ring = 0; ring < rayCounts.length; ring++) {
+                    double radius = (ring + 1.0D) / rayCounts.length;
+                    double weight = 1.0D - 0.62D * radius * radius;
+                    int rays = rayCounts[ring];
+                    for (int ray = 0; ray < rays; ray++) {
+                        double azimuth = (ray + (ring % 2) * 0.5D) * (2.0D * Math.PI / rays);
+                        Vec3 radial = uAxis.scale(Math.cos(azimuth)).add(vAxis.scale(Math.sin(azimuth)));
+                        Vec3 direction = aimDir.add(radial.scale(slope * radius)).normalize();
+                        Vec3 rayStart = lens.add(radial.scale(lensRadius * radius));
+                        addImpactRay(level, origin, rayStart, mountNormal, direction, range, weight, result);
+                    }
+                }
             }
             case PANEL_LIGHT -> {
                 // Wide 5x5 cone landing on opposite floors/walls while keeping mounting ceiling/wall unlit
@@ -147,7 +126,7 @@ public final class LightFieldEngine {
                 if (result.isEmpty() && mountFace == Direction.UP) {
                     BlockPos stepAir = origin.above();
                     if (level.isLoaded(stepAir) && level.getBlockState(stepAir).isAir()) {
-                        result.add(stepAir);
+                        result.put(stepAir, 1.0D);
                     }
                 }
             }
@@ -156,13 +135,19 @@ public final class LightFieldEngine {
     }
 
     private static void addImpactRay(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
-                                     Vec3 mountNormal, Vec3 unitRay, int maxRange, Set<BlockPos> out) {
+                                     Vec3 mountNormal, Vec3 unitRay, int maxRange, Map<BlockPos, Double> out) {
+        addImpactRay(level, fixtureOrigin, start, mountNormal, unitRay, maxRange, 1.0D, out);
+    }
+
+    private static void addImpactRay(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
+                                     Vec3 mountNormal, Vec3 unitRay, int maxRange, double weight,
+                                     Map<BlockPos, Double> out) {
         if (out.size() >= 64 || unitRay.dot(mountNormal) < 0.08D) {
             return;
         }
         BlockPos hitAir = traceSurfaceImpactAir(level, fixtureOrigin, start, mountNormal, unitRay, maxRange);
         if (hitAir != null) {
-            out.add(hitAir);
+            out.merge(hitAir, weight, Math::max);
         }
     }
 
@@ -172,7 +157,7 @@ public final class LightFieldEngine {
      */
     private static void addDeepAirFill(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
                                        Vec3 mountNormal, Vec3 aimDir, Vec3 uAxis, Vec3 vAxis,
-                                       int range, double spreadRatio, Set<BlockPos> out) {
+                                       int range, double spreadRatio, Map<BlockPos, Double> out) {
         if (range < 18) {
             return;
         }
@@ -190,7 +175,7 @@ public final class LightFieldEngine {
                     }
                     BlockPos target = BlockPos.containing(candidateVec);
                     if (hasClearLineOfSight(level, fixtureOrigin, start, Vec3.atCenterOf(target))) {
-                        out.add(target);
+                        out.put(target, 1.0D);
                     }
                 }
             }

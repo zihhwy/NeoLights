@@ -40,12 +40,14 @@ public final class ModNetwork {
     public static final int ACTION_AUTO_GROUP = 4;
     public static final int ACTION_CLEAR_BINDINGS = 5;
 
-    // Gimbal Mount actions
-    public static final int GIMBAL_SET_ANGLES = 0;
-    public static final int GIMBAL_TOGGLE_POWER = 1;
-    public static final int GIMBAL_CYCLE_COLOR = 2;
-    public static final int GIMBAL_SET_GROUP = 3;
-    public static final int GIMBAL_DETACH_FIXTURE = 4;
+    // Fixture controls
+    public static final int FIXTURE_SET_ANGLES = 0;
+    public static final int FIXTURE_SET_POWER = 1;
+    public static final int FIXTURE_CYCLE_COLOR = 2;
+    public static final int FIXTURE_SET_GROUP = 3;
+    public static final int FIXTURE_DETACH = 4;
+    public static final int FIXTURE_SET_BRIGHTNESS = 5;
+    public static final int FIXTURE_SET_BEAM_ANGLE = 6;
 
     // Shortcut Studio actions
     public static final int SHORTCUT_OPEN_STUDIO = 0;
@@ -67,11 +69,11 @@ public final class ModNetwork {
 
     @SubscribeEvent
     public static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("4");
+        PayloadRegistrar registrar = event.registrar("5");
         registrar.playToClient(OpenControllerGuiPayload.TYPE, OpenControllerGuiPayload.STREAM_CODEC, OpenControllerGuiPayload::handle);
         registrar.playToServer(ControllerActionPayload.TYPE, ControllerActionPayload.STREAM_CODEC, ControllerActionPayload::handle);
-        registrar.playToClient(OpenGimbalGuiPayload.TYPE, OpenGimbalGuiPayload.STREAM_CODEC, OpenGimbalGuiPayload::handle);
-        registrar.playToServer(GimbalActionPayload.TYPE, GimbalActionPayload.STREAM_CODEC, GimbalActionPayload::handle);
+        registrar.playToClient(OpenFixtureGuiPayload.TYPE, OpenFixtureGuiPayload.STREAM_CODEC, OpenFixtureGuiPayload::handle);
+        registrar.playToServer(FixtureActionPayload.TYPE, FixtureActionPayload.STREAM_CODEC, FixtureActionPayload::handle);
         registrar.playToClient(OpenShortcutGuiPayload.TYPE, OpenShortcutGuiPayload.STREAM_CODEC, OpenShortcutGuiPayload::handle);
         registrar.playToServer(ShortcutActionPayload.TYPE, ShortcutActionPayload.STREAM_CODEC, ShortcutActionPayload::handle);
         registrar.playToClient(OpenSensorGuiPayload.TYPE, OpenSensorGuiPayload.STREAM_CODEC, OpenSensorGuiPayload::handle);
@@ -228,59 +230,42 @@ public final class ModNetwork {
         }
     }
 
-    /**
-     * Server -> Client: Opens or updates the Swivel Gimbal Mount aiming console.
-     */
-    public record OpenGimbalGuiPayload(
-            BlockPos pos,
-            FixtureKind kind,
-            boolean enabled,
-            float yawDeg,
-            float pitchDeg,
-            int groupId,
-            BeamColor color
+    /** Server -> client: opens the local controls for a mounted or standalone fixture. */
+    public record OpenFixtureGuiPayload(
+            BlockPos pos, FixtureKind kind, boolean gimbal, boolean enabled,
+            int brightness, int beamAngle, float yawDeg, float pitchDeg, int groupId, BeamColor color
     ) implements CustomPacketPayload {
-        public static final Type<OpenGimbalGuiPayload> TYPE =
-                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_gimbal_gui"));
-        public static final StreamCodec<ByteBuf, OpenGimbalGuiPayload> STREAM_CODEC = StreamCodec.of(
-                OpenGimbalGuiPayload::encode,
-                OpenGimbalGuiPayload::decode
+        public static final Type<OpenFixtureGuiPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_fixture_gui"));
+        public static final StreamCodec<ByteBuf, OpenFixtureGuiPayload> STREAM_CODEC = StreamCodec.of(
+                OpenFixtureGuiPayload::encode, OpenFixtureGuiPayload::decode
         );
 
-        public static OpenGimbalGuiPayload fromEntity(LightFixtureBlockEntity be) {
-            return new OpenGimbalGuiPayload(
-                    be.getBlockPos(),
-                    be.getKind(),
-                    be.isEnabled(),
-                    be.getBaseYaw(),
-                    be.getBasePitch(),
-                    be.getGroupId(),
-                    be.getBeamColor()
-            );
+        public static OpenFixtureGuiPayload fromEntity(LightFixtureBlockEntity be) {
+            return new OpenFixtureGuiPayload(be.getBlockPos(), be.getKind(), be.isGimbalMount(), be.isEnabled(),
+                    be.getBrightness(), be.getBeamAngle(), be.getBaseYaw(), be.getBasePitch(),
+                    be.getGroupId(), be.getBeamColor());
         }
 
-        private static void encode(ByteBuf raw, OpenGimbalGuiPayload p) {
+        private static void encode(ByteBuf raw, OpenFixtureGuiPayload p) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
             buf.writeBlockPos(p.pos);
             buf.writeEnum(p.kind);
+            buf.writeBoolean(p.gimbal);
             buf.writeBoolean(p.enabled);
+            buf.writeVarInt(p.brightness);
+            buf.writeVarInt(p.beamAngle);
             buf.writeFloat(p.yawDeg);
             buf.writeFloat(p.pitchDeg);
             buf.writeVarInt(p.groupId);
-            buf.writeUtf(p.color.name());
+            buf.writeEnum(p.color);
         }
 
-        private static OpenGimbalGuiPayload decode(ByteBuf raw) {
+        private static OpenFixtureGuiPayload decode(ByteBuf raw) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
-            return new OpenGimbalGuiPayload(
-                    buf.readBlockPos(),
-                    buf.readEnum(FixtureKind.class),
-                    buf.readBoolean(),
-                    buf.readFloat(),
-                    buf.readFloat(),
-                    buf.readVarInt(),
-                    BeamColor.fromName(buf.readUtf(32))
-            );
+            return new OpenFixtureGuiPayload(buf.readBlockPos(), buf.readEnum(FixtureKind.class),
+                    buf.readBoolean(), buf.readBoolean(), buf.readVarInt(), buf.readVarInt(),
+                    buf.readFloat(), buf.readFloat(), buf.readVarInt(), buf.readEnum(BeamColor.class));
         }
 
         @Override
@@ -288,42 +273,34 @@ public final class ModNetwork {
             return TYPE;
         }
 
-        public static void handle(OpenGimbalGuiPayload payload, IPayloadContext context) {
+        public static void handle(OpenFixtureGuiPayload payload, IPayloadContext context) {
             context.enqueueWork(() -> {
                 ClientPacketHandler h = clientHandler;
                 if (h != null) {
-                    h.onOpenGimbalGui(payload);
+                    h.onOpenFixtureGui(payload);
                 }
             });
         }
     }
 
-    /**
-     * Client -> Server: Updates gimbal pan/tilt angles, group ID, color, power, or detaches fixture.
-     */
-    public record GimbalActionPayload(
-            BlockPos pos,
-            int action,
-            float yawDeg,
-            float pitchDeg,
-            int intArg
-    ) implements CustomPacketPayload {
-        public static final Type<GimbalActionPayload> TYPE =
-                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "gimbal_action"));
-        public static final StreamCodec<ByteBuf, GimbalActionPayload> STREAM_CODEC = StreamCodec.of(
-                GimbalActionPayload::encode,
-                GimbalActionPayload::decode
+    /** Client -> server: changes one setting on a nearby fixture. */
+    public record FixtureActionPayload(BlockPos pos, int action, float yawDeg, float pitchDeg, int intArg)
+            implements CustomPacketPayload {
+        public static final Type<FixtureActionPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "fixture_action"));
+        public static final StreamCodec<ByteBuf, FixtureActionPayload> STREAM_CODEC = StreamCodec.of(
+                FixtureActionPayload::encode, FixtureActionPayload::decode
         );
 
-        public static GimbalActionPayload setAngles(BlockPos pos, float yaw, float pitch) {
-            return new GimbalActionPayload(pos, GIMBAL_SET_ANGLES, yaw, pitch, 0);
+        public static FixtureActionPayload setAngles(BlockPos pos, float yaw, float pitch) {
+            return new FixtureActionPayload(pos, FIXTURE_SET_ANGLES, yaw, pitch, 0);
         }
 
-        public static GimbalActionPayload simple(BlockPos pos, int action, int intArg) {
-            return new GimbalActionPayload(pos, action, 0.0F, 0.0F, intArg);
+        public static FixtureActionPayload simple(BlockPos pos, int action, int intArg) {
+            return new FixtureActionPayload(pos, action, 0.0F, 0.0F, intArg);
         }
 
-        private static void encode(ByteBuf raw, GimbalActionPayload p) {
+        private static void encode(ByteBuf raw, FixtureActionPayload p) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
             buf.writeBlockPos(p.pos);
             buf.writeVarInt(p.action);
@@ -332,15 +309,10 @@ public final class ModNetwork {
             buf.writeVarInt(p.intArg);
         }
 
-        private static GimbalActionPayload decode(ByteBuf raw) {
+        private static FixtureActionPayload decode(ByteBuf raw) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
-            return new GimbalActionPayload(
-                    buf.readBlockPos(),
-                    buf.readVarInt(),
-                    buf.readFloat(),
-                    buf.readFloat(),
-                    buf.readVarInt()
-            );
+            return new FixtureActionPayload(buf.readBlockPos(), buf.readVarInt(),
+                    buf.readFloat(), buf.readFloat(), buf.readVarInt());
         }
 
         @Override
@@ -348,40 +320,53 @@ public final class ModNetwork {
             return TYPE;
         }
 
-        public static void handle(GimbalActionPayload payload, IPayloadContext context) {
+        public static void handle(FixtureActionPayload payload, IPayloadContext context) {
             context.enqueueWork(() -> {
-                if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel serverLevel)) {
-                    return;
-                }
-                if (!serverLevel.isLoaded(payload.pos) || player.distanceToSqr(payload.pos.getCenter()) > 96.0D * 96.0D) {
-                    return;
-                }
-                if (!(serverLevel.getBlockEntity(payload.pos) instanceof LightFixtureBlockEntity be)
-                        || !be.isGimbalMount() || !be.hasFixture()) {
+                if (!(context.player() instanceof ServerPlayer player) || player.isSpectator()
+                        || !(player.level() instanceof ServerLevel level)
+                        || !level.isLoaded(payload.pos) || !player.canInteractWithBlock(payload.pos, 1.0D)
+                        || !(level.getBlockEntity(payload.pos) instanceof LightFixtureBlockEntity be)
+                        || !be.hasFixture()) {
                     return;
                 }
 
                 switch (payload.action) {
-                    case GIMBAL_SET_ANGLES -> be.setGimbalAngles(serverLevel, payload.yawDeg, payload.pitchDeg);
-                    case GIMBAL_TOGGLE_POWER -> be.togglePower();
-                    case GIMBAL_CYCLE_COLOR -> be.cycleBeamColor();
-                    case GIMBAL_SET_GROUP -> be.setGroupId(payload.intArg);
-                    case GIMBAL_DETACH_FIXTURE -> {
-                        ItemStack removed = be.removeGimbalFixture(serverLevel);
-                        if (!removed.isEmpty() && !player.getAbilities().instabuild) {
-                            if (!player.getInventory().add(removed)) {
-                                Containers.dropItemStack(serverLevel, payload.pos.getX() + 0.5D,
-                                        payload.pos.getY() + 0.5D, payload.pos.getZ() + 0.5D, removed);
-                            }
+                    case FIXTURE_SET_POWER -> be.setLocalPower(level, payload.intArg != 0);
+                    case FIXTURE_SET_BRIGHTNESS -> be.setLocalBrightness(payload.intArg);
+                    case FIXTURE_SET_BEAM_ANGLE -> be.setBeamAngle(payload.intArg);
+                    case FIXTURE_CYCLE_COLOR -> {
+                        if (be.getKind() == FixtureKind.SPOTLIGHT) {
+                            be.cycleBeamColor();
                         }
-                        serverLevel.playSound(null, payload.pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.65F, 1.2F);
-                        return;
+                    }
+                    case FIXTURE_SET_ANGLES -> {
+                        if (be.isGimbalMount() && Float.isFinite(payload.yawDeg) && Float.isFinite(payload.pitchDeg)) {
+                            be.setGimbalAngles(level, payload.yawDeg, payload.pitchDeg);
+                        }
+                    }
+                    case FIXTURE_SET_GROUP -> {
+                        if (be.isGimbalMount()) {
+                            be.setGroupId(payload.intArg);
+                        }
+                    }
+                    case FIXTURE_DETACH -> {
+                        if (be.isGimbalMount()) {
+                            detach(level, player, be);
+                        }
                     }
                     default -> {
                     }
                 }
-                PacketDistributor.sendToPlayer(player, OpenGimbalGuiPayload.fromEntity(be));
             });
+        }
+
+        private static void detach(ServerLevel level, ServerPlayer player, LightFixtureBlockEntity be) {
+            BlockPos pos = be.getBlockPos();
+            ItemStack removed = be.removeGimbalFixture(level);
+            if (!removed.isEmpty() && !player.getAbilities().instabuild && !player.getInventory().add(removed)) {
+                Containers.dropItemStack(level, pos.getX() + 0.5D, pos.getY() + 0.5D, pos.getZ() + 0.5D, removed);
+            }
+            level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.65F, 1.2F);
         }
     }
 

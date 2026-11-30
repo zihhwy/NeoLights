@@ -50,13 +50,8 @@ public final class NeoLightsClient {
             }
 
             @Override
-            public void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload) {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc.screen instanceof SwivelMountScreen existing && existing.getMountPos().equals(payload.pos())) {
-                    existing.updateFromServer(payload);
-                } else {
-                    mc.setScreen(new SwivelMountScreen(payload));
-                }
+            public void onOpenFixtureGui(ModNetwork.OpenFixtureGuiPayload payload) {
+                Minecraft.getInstance().setScreen(new FixtureScreen(payload));
             }
 
             @Override

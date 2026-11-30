@@ -168,14 +168,14 @@ public class SwivelMountBlock extends BaseEntityBlock {
                 return InteractionResult.CONSUME;
             }
             if (player.isShiftKeyDown()) {
-                fixtureBe.togglePower();
+                fixtureBe.setLocalPower(serverLevel, !fixtureBe.isEnabled());
                 boolean on = fixtureBe.isEnabled();
                 level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, on ? 1.25F : 0.85F);
                 player.displayClientMessage(Component.literal(
                         (on ? "§a☀ 已开启云台灯具 " : "§7🌙 已关闭云台灯具 ") + fixtureBe.getKind().displayName()), true);
                 return InteractionResult.CONSUME;
             }
-            PacketDistributor.sendToPlayer(serverPlayer, ModNetwork.OpenGimbalGuiPayload.fromEntity(fixtureBe));
+            PacketDistributor.sendToPlayer(serverPlayer, ModNetwork.OpenFixtureGuiPayload.fromEntity(fixtureBe));
         }
         return InteractionResult.CONSUME;
     }

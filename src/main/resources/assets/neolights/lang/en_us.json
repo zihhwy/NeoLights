@@ -9,5 +9,20 @@
   "block.neolights.linear_tube": "Linear Wall-Wash LED Tube",
   "block.neolights.aisle_step_light": "Aisle Step Guide Strip",
   "block.neolights.light_node": "Projected Air Light Node",
-  "item.neolights.light_linker": "Wireless Light Linker & Laser Aimer"
+  "item.neolights.light_linker": "Wireless Light Linker & Laser Aimer",
+  "gui.neolights.fixture.title": "Fixture controls",
+  "gui.neolights.fixture.gimbal": "Gimbal fixture controls",
+  "gui.neolights.fixture.on": "On · Click to turn off",
+  "gui.neolights.fixture.off": "Off · Click to turn on",
+  "gui.neolights.fixture.brightness": "Brightness %s/15",
+  "gui.neolights.fixture.spread": "Beam spread %s°",
+  "gui.neolights.fixture.color": "Color · %s",
+  "gui.neolights.fixture.group": "Group %s",
+  "gui.neolights.fixture.pitch": "Pitch",
+  "gui.neolights.fixture.yaw": "Yaw",
+  "gui.neolights.fixture.aim": "Aim at crosshair",
+  "gui.neolights.fixture.center": "Center",
+  "gui.neolights.fixture.detach": "Detach fixture",
+  "tooltip.neolights.fixture_controls": "Right-click with an empty hand for power and brightness",
+  "tooltip.neolights.spotlight_color": "Shift + right-click to cycle spotlight colors"
 }

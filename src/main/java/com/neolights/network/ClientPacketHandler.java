@@ -9,7 +9,7 @@ import net.minecraft.core.BlockPos;
 public interface ClientPacketHandler {
     void onOpenControllerGui(BlockPos controllerPos, ControllerStateSnapshot state);
 
-    void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload);
+    void onOpenFixtureGui(ModNetwork.OpenFixtureGuiPayload payload);
 
     void onOpenShortcutGui(ModNetwork.OpenShortcutGuiPayload payload);
 
