@@ -35,6 +35,7 @@ public final class ModNetwork {
     public static final int ACTION_SCAN_NEARBY = 2;
     public static final int ACTION_LOAD_TEMPLATE = 3;
     public static final int ACTION_AUTO_GROUP = 4;
+    public static final int ACTION_CLEAR_BINDINGS = 5;
 
     // Gimbal Mount actions
     public static final int GIMBAL_SET_ANGLES = 0;
@@ -129,6 +130,10 @@ public final class ModNetwork {
             return new ControllerActionPayload(pos, ACTION_AUTO_GROUP, 0, ControllerStateSnapshot.createDefault());
         }
 
+        public static ControllerActionPayload clearBindings(BlockPos pos) {
+            return new ControllerActionPayload(pos, ACTION_CLEAR_BINDINGS, 0, ControllerStateSnapshot.createDefault());
+        }
+
         private static void encode(ByteBuf raw, ControllerActionPayload p) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
             buf.writeBlockPos(p.pos);
@@ -191,6 +196,12 @@ public final class ModNetwork {
                         serverLevel.playSound(null, payload.pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, 1.3F);
                         player.displayClientMessage(Component.literal(
                                 "§a✔ 已按空间顺序为 §e" + count + " §a盏灯具自动分配 1~4 联动编组"), true);
+                    }
+                    case ACTION_CLEAR_BINDINGS -> {
+                        int cleared = ctrl.clearAllBindings(serverLevel);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.6F, 0.75F);
+                        player.displayClientMessage(Component.literal(
+                                "§e🗑 已清空该总控的 §f" + cleared + " §e盏绑定灯具，现可用【灯光配对控具】手动分组绑定"), true);
                     }
                     default -> {
                     }

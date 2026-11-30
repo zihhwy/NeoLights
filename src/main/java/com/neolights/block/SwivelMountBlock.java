@@ -144,13 +144,9 @@ public class SwivelMountBlock extends BaseEntityBlock {
                     if (!player.getAbilities().instabuild) {
                         stack.shrink(1);
                     }
-                    WallControllerBlockEntity nearestCtrl = LightFixtureBlock.findNearestController(serverLevel, pos, 48.0D);
-                    if (nearestCtrl != null) {
-                        nearestCtrl.registerAndSyncFixture(fixtureBe);
-                    }
                     level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_CLOSE, SoundSource.BLOCKS, 0.7F, 1.35F);
                     player.displayClientMessage(Component.literal(
-                            "§a✔ 已将【" + kind.displayName() + "】安装至万向底座 — 右键底座可自由调节发射角度"), true);
+                            "§a✔ 已将【" + kind.displayName() + "】安装至万向底座 — 右键调角，手持【灯光配对控具】可绑定总控"), true);
                 }
                 return ItemInteractionResult.sidedSuccess(level.isClientSide);
             }

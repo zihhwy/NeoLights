@@ -129,12 +129,11 @@ public class WallControllerBlock extends BaseEntityBlock {
     @Override
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
         super.setPlacedBy(level, pos, state, placer, stack);
-        if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof WallControllerBlockEntity ctrl) {
-            int bound = ctrl.scanAndBindNearby(serverLevel, 48);
+        if (level instanceof ServerLevel && level.getBlockEntity(pos) instanceof WallControllerBlockEntity ctrl) {
             ctrl.setRedstonePowered(level.hasNeighborSignal(pos));
-            if (placer instanceof Player player && bound > 0) {
+            if (placer instanceof Player player) {
                 player.displayClientMessage(Component.literal(
-                        "§a✔ 壁挂灯光总控已就绪，自动接入周围 §e" + bound + " §a盏灯具"), true);
+                        "§b✔ 壁挂灯光总控已就绪 — 手持【灯光配对控具】先右键本总控，再右键灯具即可分组绑定（或在面板内一键扫描）"), true);
             }
         }
     }

@@ -45,13 +45,14 @@ public class LightLinkerItem extends Item {
         BlockEntity be = level.getBlockEntity(clickedPos);
 
         // 1. Clicking Wall Controller -> switch to Controller Binding mode
-        if (be instanceof WallControllerBlockEntity) {
+        if (be instanceof WallControllerBlockEntity ctrlBe) {
             if (!level.isClientSide) {
                 setSelectedController(stack, level, clickedPos);
                 level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, 1.35F);
                 if (player != null) {
                     player.displayClientMessage(Component.literal(
-                            "§b📡 已锁定壁挂灯光总控 §f[" + clickedPos.toShortString() + "] §7— 右键灯具绑定"), true);
+                            "§b📡 已锁定总控 §f[" + clickedPos.toShortString() + "] §7(当前管辖 §e"
+                                    + ctrlBe.getBoundFixtures().size() + " §7盏) — 右键灯具绑定/转绑，再点解绑"), true);
                 }
             }
             return InteractionResult.sidedSuccess(level.isClientSide);
@@ -129,12 +130,29 @@ public class LightLinkerItem extends Item {
                     return InteractionResult.CONSUME;
                 }
 
+                BlockPos prevCtrl = fixtureBe.getControllerPos();
+                if (targetCtrlPos.equals(prevCtrl)) {
+                    // Clicking an already-bound fixture toggles it OFF (unbinds cleanly!)
+                    ctrlBe.unregisterFixture(clickedPos);
+                    fixtureBe.setControllerPos(null);
+                    level.playSound(null, clickedPos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.6F, 0.78F);
+                    if (player != null) {
+                        player.displayClientMessage(Component.literal(
+                                "§e已将 " + fixtureBe.getKind().displayName()
+                                        + " 从总控 §f[" + targetCtrlPos.toShortString() + "] §e解除绑定"), true);
+                    }
+                    return InteractionResult.CONSUME;
+                }
+
+                boolean transferred = prevCtrl != null && !targetCtrlPos.equals(prevCtrl);
                 ctrlBe.registerAndSyncFixture(fixtureBe);
-                level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.5F, 1.55F);
+                level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, 1.55F);
                 if (player != null) {
                     player.displayClientMessage(Component.literal(
-                            "§a✔ 已将 " + fixtureBe.getKind().displayName()
-                                    + " [编组" + (fixtureBe.getGroupId() + 1) + "] 接入总控 §f[" + targetCtrlPos.toShortString() + "]"), true);
+                            (transferred ? "§a⇄ 已将 " : "§a✔ 已将 ") + fixtureBe.getKind().displayName()
+                                    + (transferred ? " 从旧总控转绑至总控 §f[" : " 绑定至总控 §f[")
+                                    + targetCtrlPos.toShortString() + "] §7(该控共 "
+                                    + ctrlBe.getBoundFixtures().size() + " 盏)"), true);
                 }
             }
             return InteractionResult.sidedSuccess(level.isClientSide);

@@ -193,18 +193,7 @@ public class LightFixtureBlock extends BaseEntityBlock {
     public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
         super.setPlacedBy(level, pos, state, placer, stack);
         if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof LightFixtureBlockEntity fixtureBe) {
-            WallControllerBlockEntity nearestCtrl = findNearestController(serverLevel, pos, 48.0D);
-            if (nearestCtrl != null) {
-                nearestCtrl.registerAndSyncFixture(fixtureBe);
-                if (placer instanceof Player p) {
-                    p.displayClientMessage(Component.literal(
-                            "§a✔ " + kind.displayName() + "已自动接入墙面灯光总控 §f[" + nearestCtrl.getBlockPos().toShortString() + "]"),
-                            true
-                    );
-                }
-            } else {
-                fixtureBe.refreshLightField(serverLevel);
-            }
+            fixtureBe.refreshLightField(serverLevel);
         }
     }
 

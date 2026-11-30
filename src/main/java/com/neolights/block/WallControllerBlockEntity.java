@@ -131,6 +131,26 @@ public class WallControllerBlockEntity extends BlockEntity {
         }
     }
 
+    /**
+     * Unbinds all currently bound fixtures from this controller so the player can manually re-group them.
+     */
+    public int clearAllBindings(ServerLevel serverLevel) {
+        int cleared = 0;
+        for (BlockPos fp : new ArrayList<>(boundFixtures)) {
+            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) {
+                if (this.worldPosition.equals(fbe.getControllerPos())) {
+                    fbe.setControllerPos(null);
+                }
+            }
+            cleared++;
+        }
+        boundFixtures.clear();
+        prevCueColors.clear();
+        prevCueAngles.clear();
+        markDirtyAndSync();
+        return cleared;
+    }
+
     public int scanAndBindNearby(ServerLevel serverLevel, int radius) {
         pruneInvalidFixtures(serverLevel);
         int cx0 = this.worldPosition.getX() >> 4;

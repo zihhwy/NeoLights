@@ -91,11 +91,11 @@ public class WallControllerScreen extends Screen {
         // Shared Bottom Bar
         int botY = topPos + PANEL_H - 24;
         addRenderableWidget(new StyledButton(leftPos + 10, botY, 102, 18,
-                Component.literal("📡 扫描灯具(48格)"), 0xFF1F5A73,
+                Component.literal("📡 扫描周围(48格)"), 0xFF1F5A73,
                 b -> PacketDistributor.sendToServer(ModNetwork.ControllerActionPayload.scanNearby(controllerPos, 48))));
         addRenderableWidget(new StyledButton(leftPos + 116, botY, 102, 18,
-                Component.literal("📡 远距扫描(80格)"), 0xFF264966,
-                b -> PacketDistributor.sendToServer(ModNetwork.ControllerActionPayload.scanNearby(controllerPos, 80))));
+                Component.literal("🗑 清空本控绑定"), 0xFF6B2D36,
+                b -> PacketDistributor.sendToServer(ModNetwork.ControllerActionPayload.clearBindings(controllerPos))));
         addRenderableWidget(new StyledButton(leftPos + 222, botY, 92, 18,
                 Component.literal("🔢 自动排1~4组"), 0xFF3B4266,
                 b -> PacketDistributor.sendToServer(ModNetwork.ControllerActionPayload.autoAssignGroups(controllerPos))));
