@@ -4,8 +4,11 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
 import com.neolights.NeoLightsMod;
+import com.neolights.block.AisleStepLightBlock;
+import com.neolights.block.LightFixtureBlock;
 import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.data.FixtureKind;
+import com.neolights.data.StepMount;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -66,17 +69,60 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         }
 
         // Standard surface-mounted luminaire emissive lens + axis-aligned volumetric beam
+        BlockState bs = be.getBlockState();
+        boolean rotated = bs.hasProperty(LightFixtureBlock.ROTATED) && bs.getValue(LightFixtureBlock.ROTATED);
+        StepMount stepMount = bs.hasProperty(AisleStepLightBlock.STEP_MOUNT)
+                ? bs.getValue(AisleStepLightBlock.STEP_MOUNT) : StepMount.NORMAL;
+
         poseStack.pushPose();
+        if (kind == FixtureKind.AISLE_STEP_LIGHT && stepMount != StepMount.NORMAL) {
+            // World-aligned stair nosing & slab-drop emissive strips
+            float yShift = (stepMount == StepMount.SLAB_DROP) ? 0.0F : 0.5F;
+            poseStack.translate(0.5F, yShift, 0.5F);
+            Matrix4f pose = poseStack.last().pose();
+            VertexConsumer solidGlow = bufferSource.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX));
+            int alpha = (int) (225 * dimRatio);
+            switch (stepMount) {
+                case SLAB_DROP -> {
+                    if (rotated) {
+                        drawEmissiveFace(solidGlow, pose, -0.095F, 0.095F, -0.49F, 0.49F, -0.382F, r, g, b, alpha);
+                    } else {
+                        drawEmissiveFace(solidGlow, pose, -0.49F, 0.49F, -0.095F, 0.095F, -0.382F, r, g, b, alpha);
+                    }
+                }
+                case STAIR_NORTH -> drawEmissiveFace(solidGlow, pose, -0.49F, 0.49F, -0.28F, -0.095F, -0.382F, r, g, b, alpha);
+                case STAIR_SOUTH -> drawEmissiveFace(solidGlow, pose, -0.49F, 0.49F, 0.095F, 0.28F, -0.382F, r, g, b, alpha);
+                case STAIR_EAST -> drawEmissiveFace(solidGlow, pose, 0.095F, 0.28F, -0.49F, 0.49F, -0.382F, r, g, b, alpha);
+                case STAIR_WEST -> drawEmissiveFace(solidGlow, pose, -0.28F, -0.095F, -0.49F, 0.49F, -0.382F, r, g, b, alpha);
+                default -> {
+                }
+            }
+            poseStack.popPose();
+            return;
+        }
+
         poseStack.translate(0.5F, 0.5F, 0.5F);
-        rotateToDirection(poseStack, mountFacing);
+        rotateLikeBlockstate(poseStack, mountFacing);
 
         Matrix4f pose = poseStack.last().pose();
         VertexConsumer solidGlow = bufferSource.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX));
 
         switch (kind) {
             case PANEL_LIGHT -> drawEmissiveFace(solidGlow, pose, -0.40F, 0.40F, -0.40F, 0.40F, -0.372F, r, g, b, (int) (245 * dimRatio));
-            case LINEAR_TUBE -> drawEmissiveFace(solidGlow, pose, -0.14F, 0.14F, -0.49F, 0.49F, -0.31F, r, g, b, (int) (245 * dimRatio));
-            case AISLE_STEP_LIGHT -> drawEmissiveFace(solidGlow, pose, -0.46F, 0.46F, -0.08F, 0.08F, -0.37F, r, g, b, (int) (220 * dimRatio));
+            case LINEAR_TUBE -> {
+                if (rotated) {
+                    drawEmissiveFace(solidGlow, pose, -0.145F, 0.145F, -0.495F, 0.495F, -0.308F, r, g, b, (int) (245 * dimRatio));
+                } else {
+                    drawEmissiveFace(solidGlow, pose, -0.495F, 0.495F, -0.145F, 0.145F, -0.308F, r, g, b, (int) (245 * dimRatio));
+                }
+            }
+            case AISLE_STEP_LIGHT -> {
+                if (rotated) {
+                    drawEmissiveFace(solidGlow, pose, -0.095F, 0.095F, -0.49F, 0.49F, -0.382F, r, g, b, (int) (225 * dimRatio));
+                } else {
+                    drawEmissiveFace(solidGlow, pose, -0.49F, 0.49F, -0.095F, 0.095F, -0.382F, r, g, b, (int) (225 * dimRatio));
+                }
+            }
             case HIGHBAY_LIGHT -> drawEmissiveFace(solidGlow, pose, -0.26F, 0.26F, -0.26F, 0.26F, -0.30F, r, g, b, (int) (250 * dimRatio));
             case SPOTLIGHT -> drawEmissiveFace(solidGlow, pose, -0.18F, 0.18F, -0.18F, 0.18F, 0.19F, r, g, b, 255);
         }
@@ -147,15 +193,29 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         poseStack.popPose();
     }
 
-    private static void rotateToDirection(PoseStack poseStack, Direction dir) {
+    /**
+     * Exact mathematical match for Minecraft blockstate rotations:
+     * UP={}, DOWN={x:180}, NORTH={x:90}, SOUTH={x:90,y:180}, EAST={x:90,y:90}, WEST={x:90,y:270}.
+     * Guarantees local +X is ALWAYS horizontal on all 4 walls and local +Z is ALWAYS vertical on all 4 walls!
+     */
+    private static void rotateLikeBlockstate(PoseStack poseStack, Direction dir) {
         switch (dir) {
             case UP -> {
             }
             case DOWN -> poseStack.mulPose(Axis.XP.rotationDegrees(180.0F));
             case NORTH -> poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F));
-            case SOUTH -> poseStack.mulPose(Axis.XP.rotationDegrees(90.0F));
-            case WEST -> poseStack.mulPose(Axis.ZP.rotationDegrees(90.0F));
-            case EAST -> poseStack.mulPose(Axis.ZP.rotationDegrees(-90.0F));
+            case SOUTH -> {
+                poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
+                poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            }
+            case EAST -> {
+                poseStack.mulPose(Axis.YP.rotationDegrees(-90.0F));
+                poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            }
+            case WEST -> {
+                poseStack.mulPose(Axis.YP.rotationDegrees(90.0F));
+                poseStack.mulPose(Axis.XP.rotationDegrees(-90.0F));
+            }
         }
     }
 

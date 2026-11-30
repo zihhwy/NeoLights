@@ -42,14 +42,15 @@ import java.util.List;
 
 /**
  * 6-Direction Mountable High-Power Architectural Luminaire Block.
- * FACING points in the direction light is emitted (e.g. clicking the underside of a ceiling sets FACING = DOWN!).
+ * Supports ROTATED (90-degree in-plane orientation flip when sneaking) for Linear Tubes and Aisle Step Lights.
  */
 public class LightFixtureBlock extends BaseEntityBlock {
     public static final MapCodec<LightFixtureBlock> CODEC = simpleCodec(p -> new LightFixtureBlock(FixtureKind.PANEL_LIGHT, p));
     public static final DirectionProperty FACING = BlockStateProperties.FACING;
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
+    public static final BooleanProperty ROTATED = BooleanProperty.create("rotated");
 
-    // Flush slim panel shapes (2/16 thick against mounting surface)
+    // Flush slim panel shapes
     private static final VoxelShape PANEL_DOWN  = Block.box(1, 14, 1, 15, 16, 15);
     private static final VoxelShape PANEL_UP    = Block.box(1, 0, 1, 15, 2, 15);
     private static final VoxelShape PANEL_NORTH = Block.box(1, 1, 14, 15, 15, 16);
@@ -57,38 +58,43 @@ public class LightFixtureBlock extends BaseEntityBlock {
     private static final VoxelShape PANEL_WEST  = Block.box(14, 1, 1, 16, 15, 15);
     private static final VoxelShape PANEL_EAST  = Block.box(0, 1, 1, 2, 15, 15);
 
-    // Linear LED tube shapes
-    private static final VoxelShape TUBE_DOWN   = Block.box(5, 13, 0, 11, 16, 16);
-    private static final VoxelShape TUBE_UP     = Block.box(5, 0, 0, 11, 3, 16);
-    private static final VoxelShape TUBE_NORTH  = Block.box(0, 6, 13, 16, 10, 16);
-    private static final VoxelShape TUBE_SOUTH  = Block.box(0, 6, 0, 16, 10, 3);
-    private static final VoxelShape TUBE_WEST   = Block.box(13, 6, 0, 16, 10, 16);
-    private static final VoxelShape TUBE_EAST   = Block.box(0, 6, 0, 3, 10, 16);
+    // Linear LED tube shapes — rotated=false (Horizontal on walls / X-axis on floor & ceiling)
+    private static final VoxelShape TUBE_UP_X    = Block.box(0, 0, 5, 16, 3, 11);
+    private static final VoxelShape TUBE_DOWN_X  = Block.box(0, 13, 5, 16, 16, 11);
+    private static final VoxelShape TUBE_NORTH_H = Block.box(0, 5, 13, 16, 11, 16);
+    private static final VoxelShape TUBE_SOUTH_H = Block.box(0, 5, 0, 16, 11, 3);
+    private static final VoxelShape TUBE_WEST_H  = Block.box(13, 5, 0, 16, 11, 16);
+    private static final VoxelShape TUBE_EAST_H  = Block.box(0, 5, 0, 3, 11, 16);
 
-    // Aisle step baseboard strip shapes
-    private static final VoxelShape STEP_UP     = Block.box(0, 0, 5, 16, 2, 11);
-    private static final VoxelShape STEP_DOWN   = Block.box(0, 14, 5, 16, 16, 11);
-    private static final VoxelShape STEP_NORTH  = Block.box(0, 0, 14, 16, 4, 16);
-    private static final VoxelShape STEP_SOUTH  = Block.box(0, 0, 0, 16, 4, 2);
-    private static final VoxelShape STEP_WEST   = Block.box(14, 0, 0, 16, 4, 16);
-    private static final VoxelShape STEP_EAST   = Block.box(0, 0, 0, 2, 4, 16);
+    // Linear LED tube shapes — rotated=true (Vertical on walls / Z-axis on floor & ceiling)
+    private static final VoxelShape TUBE_UP_Z    = Block.box(5, 0, 0, 11, 3, 16);
+    private static final VoxelShape TUBE_DOWN_Z  = Block.box(5, 13, 0, 11, 16, 16);
+    private static final VoxelShape TUBE_NORTH_V = Block.box(5, 0, 13, 11, 16, 16);
+    private static final VoxelShape TUBE_SOUTH_V = Block.box(5, 0, 0, 11, 16, 3);
+    private static final VoxelShape TUBE_WEST_V  = Block.box(13, 0, 5, 16, 16, 11);
+    private static final VoxelShape TUBE_EAST_V  = Block.box(0, 0, 5, 3, 16, 11);
 
     // Spotlight & Highbay compact housings
     private static final VoxelShape SPOT_HOUSING = Block.box(3, 3, 3, 13, 13, 13);
     private static final VoxelShape HIGHBAY_HOUSING = Block.box(2, 3, 2, 14, 16, 14);
 
-    private final FixtureKind kind;
+    protected final FixtureKind kind;
 
     public LightFixtureBlock(FixtureKind kind, Properties properties) {
         super(properties);
         this.kind = kind;
         this.registerDefaultState(this.stateDefinition.any()
                 .setValue(FACING, kind.ceilingDefault() ? Direction.DOWN : Direction.UP)
-                .setValue(LIT, true));
+                .setValue(LIT, true)
+                .setValue(ROTATED, false));
     }
 
     public FixtureKind getKind() {
         return kind;
+    }
+
+    public boolean supportsRotationFlip() {
+        return kind == FixtureKind.LINEAR_TUBE || kind == FixtureKind.AISLE_STEP_LIGHT;
     }
 
     @Override
@@ -104,6 +110,7 @@ public class LightFixtureBlock extends BaseEntityBlock {
     @Override
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         Direction f = state.getValue(FACING);
+        boolean rot = state.getValue(ROTATED);
         return switch (kind) {
             case PANEL_LIGHT -> switch (f) {
                 case UP -> PANEL_UP;
@@ -114,37 +121,56 @@ public class LightFixtureBlock extends BaseEntityBlock {
                 default -> PANEL_DOWN;
             };
             case LINEAR_TUBE -> switch (f) {
-                case UP -> TUBE_UP;
-                case NORTH -> TUBE_NORTH;
-                case SOUTH -> TUBE_SOUTH;
-                case WEST -> TUBE_WEST;
-                case EAST -> TUBE_EAST;
-                default -> TUBE_DOWN;
-            };
-            case AISLE_STEP_LIGHT -> switch (f) {
-                case DOWN -> STEP_DOWN;
-                case NORTH -> STEP_NORTH;
-                case SOUTH -> STEP_SOUTH;
-                case WEST -> STEP_WEST;
-                case EAST -> STEP_EAST;
-                default -> STEP_UP;
+                case UP -> rot ? TUBE_UP_Z : TUBE_UP_X;
+                case DOWN -> rot ? TUBE_DOWN_Z : TUBE_DOWN_X;
+                case NORTH -> rot ? TUBE_NORTH_V : TUBE_NORTH_H;
+                case SOUTH -> rot ? TUBE_SOUTH_V : TUBE_SOUTH_H;
+                case WEST -> rot ? TUBE_WEST_V : TUBE_WEST_H;
+                case EAST -> rot ? TUBE_EAST_V : TUBE_EAST_H;
             };
             case HIGHBAY_LIGHT -> HIGHBAY_HOUSING;
-            case SPOTLIGHT -> SPOT_HOUSING;
+            case SPOTLIGHT, AISLE_STEP_LIGHT -> SPOT_HOUSING;
         };
+    }
+
+    /**
+     * Computes ROTATED for strip fixtures:
+     * - On Walls: standing = Horizontal (false), sneaking = Vertical (true).
+     * - On Floor/Ceiling: standing = perpendicular to player look (across the aisle),
+     *   sneaking = parallel to player look (running lengthwise down the aisle!).
+     */
+    protected boolean computeStripRotated(BlockPlaceContext context, Direction clickedFace) {
+        if (!supportsRotationFlip()) {
+            return false;
+        }
+        boolean sneaking = context.isSecondaryUseActive();
+        if (clickedFace.getAxis().isHorizontal()) {
+            return sneaking;
+        }
+        // On UP/DOWN: player looking N/S -> across is X (false), lengthwise is Z (true).
+        // Player looking E/W -> across is Z (true), lengthwise is X (false).
+        boolean defaultRotated = context.getHorizontalDirection().getAxis() == Direction.Axis.X;
+        return sneaking ? !defaultRotated : defaultRotated;
     }
 
     @Nullable
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
+        Direction clicked = context.getClickedFace();
         return this.defaultBlockState()
-                .setValue(FACING, context.getClickedFace())
-                .setValue(LIT, true);
+                .setValue(FACING, clicked)
+                .setValue(LIT, true)
+                .setValue(ROTATED, computeStripRotated(context, clicked));
     }
 
     @Override
     protected BlockState rotate(BlockState state, Rotation rotation) {
-        return state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
+        BlockState next = state.setValue(FACING, rotation.rotate(state.getValue(FACING)));
+        if (supportsRotationFlip() && (rotation == Rotation.CLOCKWISE_90 || rotation == Rotation.COUNTERCLOCKWISE_90)
+                && next.getValue(FACING).getAxis() == Direction.Axis.Y) {
+            next = next.setValue(ROTATED, !next.getValue(ROTATED));
+        }
+        return next;
     }
 
     @Override
@@ -154,7 +180,7 @@ public class LightFixtureBlock extends BaseEntityBlock {
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(FACING, LIT);
+        builder.add(FACING, LIT, ROTATED);
     }
 
     @Nullable
@@ -188,11 +214,21 @@ public class LightFixtureBlock extends BaseEntityBlock {
             return InteractionResult.SUCCESS;
         }
         if (level.getBlockEntity(pos) instanceof LightFixtureBlockEntity fixtureBe) {
-            if (player.isShiftKeyDown() && kind == FixtureKind.SPOTLIGHT) {
-                BeamColor next = fixtureBe.cycleBeamColor();
-                level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.6F, 1.35F);
-                player.displayClientMessage(Component.literal("✨ 聚光射灯色温已切换为: §b" + next.label()), true);
-                return InteractionResult.CONSUME;
+            if (player.isShiftKeyDown()) {
+                if (kind == FixtureKind.SPOTLIGHT) {
+                    BeamColor next = fixtureBe.cycleBeamColor();
+                    level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.6F, 1.35F);
+                    player.displayClientMessage(Component.literal("✨ 聚光射灯色温已切换为: §b" + next.label()), true);
+                    return InteractionResult.CONSUME;
+                }
+                if (supportsRotationFlip()) {
+                    boolean nextRot = !state.getValue(ROTATED);
+                    level.setBlock(pos, state.setValue(ROTATED, nextRot), Block.UPDATE_ALL);
+                    level.playSound(null, pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.55F, 1.25F);
+                    player.displayClientMessage(Component.literal(
+                            "§b↻ 已切换 " + kind.displayName() + " 方向为: §f" + (nextRot ? "纵向 (90°)" : "横向 (0°)")), true);
+                    return InteractionResult.CONSUME;
+                }
             }
             fixtureBe.togglePower();
             boolean nowOn = fixtureBe.isEnabled();
@@ -229,10 +265,12 @@ public class LightFixtureBlock extends BaseEntityBlock {
     public void appendHoverText(ItemStack stack, Item.TooltipContext context, List<Component> tooltipComponents, TooltipFlag tooltipFlag) {
         tooltipComponents.add(Component.literal("§7所属回路: §b" + kind.category().label()
                 + " §7| 最大射程: §e" + kind.maxRange() + " 格"));
-        tooltipComponents.add(Component.literal("§8• 对天花板/墙壁/地面任意面放置，自动向内侧投射无遮挡强光"));
-        tooltipComponents.add(Component.literal("§8• 空手右键单独开关"
-                + (kind == FixtureKind.SPOTLIGHT ? " | Shift+右键切换射灯色温" : "")));
-        tooltipComponents.add(Component.literal("§8• 放置在【壁挂灯光总控】附近会自动并入总控调光"));
+        tooltipComponents.add(Component.literal("§8• 仅沿发射方向照亮前方目标，安装面保持暗场不泛光"));
+        if (supportsRotationFlip()) {
+            tooltipComponents.add(Component.literal("§b• 下蹲放置可切换横/纵方向（已放置后 Shift+右键 也可原地旋转 90°）"));
+        } else if (kind == FixtureKind.SPOTLIGHT) {
+            tooltipComponents.add(Component.literal("§8• 空手右键单独开关 | Shift+右键切换射灯色温"));
+        }
     }
 
     @Nullable

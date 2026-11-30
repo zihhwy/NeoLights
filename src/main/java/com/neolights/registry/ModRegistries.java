@@ -2,6 +2,7 @@ package com.neolights.registry;
 
 import com.neolights.NeoLightsMod;
 import com.neolights.block.AirLightNodeBlock;
+import com.neolights.block.AisleStepLightBlock;
 import com.neolights.block.LightFixtureBlock;
 import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.block.SwivelMountBlock;
@@ -76,8 +77,14 @@ public final class ModRegistries {
             "spotlight", FixtureKind.SPOTLIGHT);
     public static final DeferredBlock<LightFixtureBlock> LINEAR_TUBE_BLOCK = registerFixture(
             "linear_tube", FixtureKind.LINEAR_TUBE);
-    public static final DeferredBlock<LightFixtureBlock> AISLE_STEP_LIGHT_BLOCK = registerFixture(
-            "aisle_step_light", FixtureKind.AISLE_STEP_LIGHT);
+    public static final DeferredBlock<LightFixtureBlock> AISLE_STEP_LIGHT_BLOCK = registerBlockWithItem(
+            "aisle_step_light",
+            () -> new AisleStepLightBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL)
+                    .strength(1.0F, 5.0F)
+                    .sound(SoundType.LANTERN)
+                    .noOcclusion()
+                    .lightLevel(state -> 0)));
 
     // Handheld Wireless Light Linker & Laser Gimbal Aimer
     public static final DeferredItem<LightLinkerItem> LIGHT_LINKER_ITEM = ITEMS.register("light_linker",

@@ -8,17 +8,17 @@
   },
   "elements": [
     {
-      "from": [5, 0, 0],
-      "to": [11, 1.4, 16],
+      "from": [0, 0, 5],
+      "to": [16, 1.4, 11],
       "faces": {
         "down": { "texture": "#body" }, "up": { "texture": "#trim" },
-        "north": { "texture": "#body" }, "south": { "texture": "#body" },
-        "west": { "texture": "#trim" }, "east": { "texture": "#trim" }
+        "north": { "texture": "#trim" }, "south": { "texture": "#trim" },
+        "west": { "texture": "#body" }, "east": { "texture": "#body" }
       }
     },
     {
-      "from": [5.6, 1.4, 0],
-      "to": [10.4, 3.0, 16],
+      "from": [0, 1.4, 5.6],
+      "to": [16, 3.0, 10.4],
       "faces": {
         "up": { "texture": "#lamp" },
         "north": { "texture": "#lamp" }, "south": { "texture": "#lamp" },
