@@ -1,10 +1,33 @@
 {
-  "parent": "neolights:block/wall_controller_on",
-  "display": {
-    "gui": {
-      "rotation": [30, 135, 0],
-      "translation": [3.5, -1, 0],
-      "scale": [0.85, 0.85, 0.85]
+  "parent": "minecraft:block/block",
+  "textures": {
+    "body": "neolights:block/housing_dark",
+    "trim": "neolights:block/housing_trim",
+    "front": "neolights:block/controller_front_on"
+  },
+  "elements": [
+    {
+      "from": [2, 2, 7.2],
+      "to": [14, 14, 9.2],
+      "faces": {
+        "north": { "texture": "#trim" },
+        "south": { "texture": "#body" },
+        "west":  { "texture": "#trim" },
+        "east":  { "texture": "#trim" },
+        "up":    { "texture": "#trim" },
+        "down":  { "texture": "#body" }
+      }
+    },
+    {
+      "from": [2.5, 2.5, 6.6],
+      "to": [13.5, 13.5, 7.3],
+      "faces": {
+        "north": { "texture": "#front" },
+        "west":  { "texture": "#trim" },
+        "east":  { "texture": "#trim" },
+        "up":    { "texture": "#trim" },
+        "down":  { "texture": "#trim" }
+      }
     }
-  }
+  ]
 }

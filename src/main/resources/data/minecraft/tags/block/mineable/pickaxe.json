@@ -2,6 +2,7 @@
   "replace": false,
   "values": [
     "neolights:wall_controller",
+    "neolights:swivel_mount",
     "neolights:panel_light",
     "neolights:highbay_light",
     "neolights:spotlight",

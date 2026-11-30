@@ -4,8 +4,10 @@ import com.neolights.data.ControllerStateSnapshot;
 import net.minecraft.core.BlockPos;
 
 /**
- * Dist-safe client callback interface for opening/refreshing the Wall Controller GUI.
+ * Dist-safe client callback interface for opening/refreshing NeoLights GUIs.
  */
 public interface ClientPacketHandler {
     void onOpenControllerGui(BlockPos controllerPos, ControllerStateSnapshot state);
+
+    void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload);
 }

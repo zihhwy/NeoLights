@@ -3,6 +3,9 @@ package com.neolights.block;
 import com.neolights.data.BeamColor;
 import com.neolights.data.ControllerStateSnapshot;
 import com.neolights.data.FixtureCategory;
+import com.neolights.data.LightProgram;
+import com.neolights.data.LinkageMode;
+import com.neolights.data.ProgramStep;
 import com.neolights.data.ScenePreset;
 import com.neolights.registry.ModRegistries;
 import net.minecraft.core.BlockPos;
@@ -23,27 +26,31 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * BlockEntity for the Wall-Mounted Master Lighting Controller.
- * Manages 3 independent circuits (Main, Spotlight, Ambient Aisle), scene presets,
- * area scanning, and wireless binding to architectural fixtures.
+ * Drives both manual 3-circuit scene control AND the 4-group DMX step sequencer program engine.
  */
 public class WallControllerBlockEntity extends BlockEntity {
     private ControllerStateSnapshot state = ControllerStateSnapshot.createDefault();
     private final Set<BlockPos> boundFixtures = new LinkedHashSet<>();
     private boolean lastRedstonePowered = false;
 
+    // Runtime DMX program clock
+    private int stepTickCounter = 0;
+    private int currentStepIndex = 0;
+    private final Map<BlockPos, BeamColor> prevCueColors = new HashMap<>();
+    private final Map<BlockPos, float[]> prevCueAngles = new HashMap<>();
+
     public WallControllerBlockEntity(BlockPos pos, BlockState blockState) {
         super(ModRegistries.WALL_CONTROLLER_BE.get(), pos, blockState);
-    }
-
-    public ControllerStateSnapshot getRawState() {
-        return state;
     }
 
     public Set<BlockPos> getBoundFixtures() {
@@ -63,10 +70,41 @@ public class WallControllerBlockEntity extends BlockEntity {
         this.setChanged();
     }
 
-    /**
-     * Binds a fixture to this controller and immediately pushes the matching circuit settings to it.
-     */
+    public static void serverTick(Level level, BlockPos pos, BlockState blockState, WallControllerBlockEntity be) {
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        LightProgram prog = be.state.program();
+        if (!be.state.masterOn() || prog == null || !prog.running() || prog.steps().isEmpty()) {
+            return;
+        }
+
+        be.stepTickCounter++;
+        if (be.stepTickCounter >= Math.max(5, prog.stepDurationTicks())) {
+            be.stepTickCounter = 0;
+            int stepCount = prog.steps().size();
+            int nextIdx = be.currentStepIndex + 1;
+            if (nextIdx >= stepCount) {
+                if (prog.loop()) {
+                    be.currentStepIndex = 0;
+                } else {
+                    be.currentStepIndex = stepCount - 1;
+                    // Stop program cleanly on final hold frame
+                    be.state = be.state.withProgram(prog.withRunning(false));
+                    be.markDirtyAndSync();
+                    return;
+                }
+            } else {
+                be.currentStepIndex = nextIdx;
+            }
+            be.pushProgramCueStep(serverLevel);
+        }
+    }
+
     public void registerAndSyncFixture(LightFixtureBlockEntity fixtureBe) {
+        if (!fixtureBe.hasFixture()) {
+            return;
+        }
         BlockPos fPos = fixtureBe.getBlockPos().immutable();
         BlockPos oldCtrlPos = fixtureBe.getControllerPos();
         if (oldCtrlPos != null && !oldCtrlPos.equals(this.worldPosition)
@@ -77,19 +115,22 @@ public class WallControllerBlockEntity extends BlockEntity {
 
         boundFixtures.add(fPos);
         fixtureBe.setControllerPos(this.worldPosition);
-        syncSingleFixture(fixtureBe);
+        if (this.level instanceof ServerLevel sl && state.masterOn() && state.program().running()) {
+            pushProgramCueToSingle(sl, fixtureBe);
+        } else {
+            syncSingleFixtureStatic(fixtureBe);
+        }
         markDirtyAndSync();
     }
 
     public void unregisterFixture(BlockPos fixturePos) {
+        prevCueColors.remove(fixturePos);
+        prevCueAngles.remove(fixturePos);
         if (boundFixtures.remove(fixturePos)) {
             markDirtyAndSync();
         }
     }
 
-    /**
-     * Scans loaded chunks within radius (blocks) and binds any unowned (or already-owned) NeoLights fixtures.
-     */
     public int scanAndBindNearby(ServerLevel serverLevel, int radius) {
         pruneInvalidFixtures(serverLevel);
         int cx0 = this.worldPosition.getX() >> 4;
@@ -106,7 +147,7 @@ public class WallControllerBlockEntity extends BlockEntity {
                 }
                 LevelChunk chunk = serverLevel.getChunk(cx0 + dx, cz0 + dz);
                 for (BlockEntity be : chunk.getBlockEntities().values()) {
-                    if (be instanceof LightFixtureBlockEntity fixtureBe) {
+                    if (be instanceof LightFixtureBlockEntity fixtureBe && fixtureBe.hasFixture()) {
                         if (be.getBlockPos().distSqr(this.worldPosition) <= maxDistSq) {
                             BlockPos existingCtrl = fixtureBe.getControllerPos();
                             boolean otherControllerAlive = existingCtrl != null
@@ -122,17 +163,51 @@ public class WallControllerBlockEntity extends BlockEntity {
             }
         }
 
+        // Sort spatially so newly scanned fixtures naturally get sequential Group 1..4 order!
+        discovered.sort(Comparator.<LightFixtureBlockEntity>comparingInt(f -> f.getBlockPos().getX() + f.getBlockPos().getZ())
+                .thenComparingInt(f -> f.getBlockPos().getY()));
+
+        int seq = 0;
         for (LightFixtureBlockEntity fbe : discovered) {
             boolean wasBound = boundFixtures.contains(fbe.getBlockPos());
             boundFixtures.add(fbe.getBlockPos().immutable());
             fbe.setControllerPos(this.worldPosition);
-            syncSingleFixture(fbe);
             if (!wasBound) {
+                fbe.setGroupId(seq % 4);
                 newlyBound++;
+            }
+            seq++;
+            if (state.masterOn() && state.program().running()) {
+                pushProgramCueToSingle(serverLevel, fbe);
+            } else {
+                syncSingleFixtureStatic(fbe);
             }
         }
         markDirtyAndSync();
         return newlyBound;
+    }
+
+    /**
+     * Re-orders all bound fixtures spatially along the hall and assigns Group 1 -> 2 -> 3 -> 4 cleanly.
+     */
+    public int autoAssignGroupsByPosition(ServerLevel serverLevel) {
+        pruneInvalidFixtures(serverLevel);
+        List<LightFixtureBlockEntity> loaded = new ArrayList<>();
+        for (BlockPos fp : boundFixtures) {
+            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe && fbe.hasFixture()) {
+                loaded.add(fbe);
+            }
+        }
+        loaded.sort(Comparator.<LightFixtureBlockEntity>comparingInt(f -> f.getBlockPos().getX())
+                .thenComparingInt(f -> f.getBlockPos().getZ())
+                .thenComparingInt(f -> f.getBlockPos().getY()));
+        for (int i = 0; i < loaded.size(); i++) {
+            loaded.get(i).setGroupId(i % 4);
+        }
+        if (state.masterOn() && state.program().running()) {
+            pushProgramCueStep(serverLevel);
+        }
+        return loaded.size();
     }
 
     public void toggleMasterPower(ServerLevel serverLevel) {
@@ -142,50 +217,170 @@ public class WallControllerBlockEntity extends BlockEntity {
                 s.mainOn(), s.mainBrightness(), s.mainRange(),
                 s.spotOn(), s.spotBrightness(), s.spotRange(), s.spotBeamVisible(), s.spotColor(),
                 s.aisleOn(), s.aisleBrightness(), s.aisleRange(),
+                s.program(), currentStepIndex,
                 0, 0, 0
         ));
     }
 
     public void applyScenePreset(ServerLevel serverLevel, ScenePreset preset) {
         ControllerStateSnapshot s = this.state;
+        // Selecting a manual preset pauses any active DMX program so manual scene takes effect cleanly
+        LightProgram pausedProg = s.program().withRunning(false);
         ControllerStateSnapshot next = switch (preset) {
             case ALL_BRIGHT -> new ControllerStateSnapshot(
                     true,
                     true, 15, Math.max(s.mainRange(), 28),
                     true, 15, Math.max(s.spotRange(), 36), s.spotBeamVisible(), s.spotColor(),
                     true, Math.max(s.aisleBrightness(), 6), s.aisleRange(),
-                    0, 0, 0
+                    pausedProg, 0, 0, 0, 0
             );
             case CINEMA_DIM -> new ControllerStateSnapshot(
                     true,
                     false, s.mainBrightness(), s.mainRange(),
                     false, s.spotBrightness(), s.spotRange(), s.spotBeamVisible(), s.spotColor(),
                     true, 4, 2,
-                    0, 0, 0
+                    pausedProg, 0, 0, 0, 0
             );
             case STAGE_SPOT -> new ControllerStateSnapshot(
                     true,
                     false, s.mainBrightness(), s.mainRange(),
                     true, 15, s.spotRange(), true, s.spotColor(),
                     true, 4, 2,
-                    0, 0, 0
+                    pausedProg, 0, 0, 0, 0
             );
             case ALL_OFF -> new ControllerStateSnapshot(
                     false,
                     s.mainOn(), s.mainBrightness(), s.mainRange(),
                     s.spotOn(), s.spotBrightness(), s.spotRange(), s.spotBeamVisible(), s.spotColor(),
                     s.aisleOn(), s.aisleBrightness(), s.aisleRange(),
-                    0, 0, 0
+                    pausedProg, 0, 0, 0, 0
             );
         };
         applyUpdatedSnapshot(serverLevel, next);
     }
 
+    public void applyProgramTemplate(ServerLevel serverLevel, int templateId, boolean startImmediately) {
+        LightProgram template = LightProgram.fromTemplateId(templateId, startImmediately);
+        ControllerStateSnapshot s = this.state;
+        this.currentStepIndex = 0;
+        this.stepTickCounter = 0;
+        this.prevCueColors.clear();
+        this.prevCueAngles.clear();
+        applyUpdatedSnapshot(serverLevel, new ControllerStateSnapshot(
+                startImmediately || s.masterOn(),
+                s.mainOn(), s.mainBrightness(), s.mainRange(),
+                s.spotOn(), s.spotBrightness(), s.spotRange(), s.spotBeamVisible(), s.spotColor(),
+                s.aisleOn(), s.aisleBrightness(), s.aisleRange(),
+                template, 0, 0, 0, 0
+        ));
+    }
+
     public void applyUpdatedSnapshot(ServerLevel serverLevel, ControllerStateSnapshot updated) {
+        boolean wasRunning = this.state.program().running();
         this.state = updated.clamped();
+        boolean nowRunning = this.state.program().running();
+
+        if (nowRunning && !wasRunning) {
+            this.currentStepIndex = 0;
+            this.stepTickCounter = 0;
+            this.prevCueColors.clear();
+            this.prevCueAngles.clear();
+        }
+
         updatePanelBlockLitState(serverLevel);
-        pushStateToBoundFixtures(serverLevel);
+        if (this.state.masterOn() && nowRunning) {
+            pushProgramCueStep(serverLevel);
+        } else {
+            pushStaticStateToBoundFixtures(serverLevel);
+        }
         markDirtyAndSync();
+    }
+
+    private void pushProgramCueStep(ServerLevel serverLevel) {
+        pruneInvalidFixtures(serverLevel);
+        for (BlockPos fp : new ArrayList<>(boundFixtures)) {
+            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe && fbe.hasFixture()) {
+                pushProgramCueToSingle(serverLevel, fbe);
+            }
+        }
+        markDirtyAndSync();
+    }
+
+    private void pushProgramCueToSingle(ServerLevel serverLevel, LightFixtureBlockEntity fbe) {
+        LightProgram prog = state.program();
+        List<ProgramStep> steps = prog.steps();
+        if (steps.isEmpty()) {
+            return;
+        }
+
+        int n = steps.size();
+        int grp = Math.floorMod(fbe.getGroupId(), 4);
+        LinkageMode mode = prog.linkageMode();
+
+        int effectiveIdx = switch (mode) {
+            case SYNC_ALL, MIRROR_SYMMETRY -> Math.floorMod(currentStepIndex, n);
+            case WAVE_CHASE -> Math.floorMod(currentStepIndex + grp, n);
+            case ODD_EVEN_ALT -> Math.floorMod(currentStepIndex + ((grp & 1) == 1 ? Math.max(1, n / 2) : 0), n);
+        };
+
+        ProgramStep step = steps.get(effectiveIdx);
+        float yawSign = switch (mode) {
+            case MIRROR_SYMMETRY -> (grp >= 2 ? -1.0F : 1.0F);
+            case ODD_EVEN_ALT -> ((grp & 1) == 1 ? -1.0F : 1.0F);
+            default -> 1.0F;
+        };
+
+        float targetYawOff = step.yawOffsetDeg() * yawSign;
+        float targetPitchOff = step.pitchOffsetDeg();
+        BeamColor targetCol = step.color();
+
+        BlockPos pos = fbe.getBlockPos();
+        BeamColor fromCol = prevCueColors.getOrDefault(pos, fbe.getBeamColor());
+        float[] prevAng = prevCueAngles.get(pos);
+        float fromYawOff = prevAng == null ? 0.0F : prevAng[0];
+        float fromPitchOff = prevAng == null ? 0.0F : prevAng[1];
+
+        prevCueColors.put(pos, targetCol);
+        prevCueAngles.put(pos, new float[]{targetYawOff, targetPitchOff});
+
+        FixtureCategory cat = fbe.getKind().category();
+        switch (cat) {
+            case SPOTLIGHT -> fbe.applyProgramCue(
+                    serverLevel,
+                    step.spotBrightness() > 0,
+                    Math.max(1, step.spotBrightness()),
+                    state.spotRange(),
+                    state.spotBeamVisible(),
+                    fromCol, targetCol,
+                    fromYawOff, targetYawOff,
+                    fromPitchOff, targetPitchOff,
+                    prog.stepDurationTicks(),
+                    prog.smoothFade()
+            );
+            case MAIN_LIGHT -> fbe.applyProgramCue(
+                    serverLevel,
+                    step.mainBrightness() > 0,
+                    Math.max(1, step.mainBrightness()),
+                    state.mainRange(),
+                    false,
+                    BeamColor.COOL_WHITE, BeamColor.COOL_WHITE,
+                    fromYawOff, targetYawOff,
+                    fromPitchOff, targetPitchOff,
+                    prog.stepDurationTicks(),
+                    prog.smoothFade()
+            );
+            case AMBIENT_AISLE -> fbe.applyProgramCue(
+                    serverLevel,
+                    step.aisleOn(),
+                    state.aisleBrightness(),
+                    state.aisleRange(),
+                    false,
+                    BeamColor.WARM_GOLD, BeamColor.WARM_GOLD,
+                    0.0F, 0.0F, 0.0F, 0.0F,
+                    prog.stepDurationTicks(),
+                    false
+            );
+        }
     }
 
     public ControllerStateSnapshot createSnapshot(@Nullable Level level) {
@@ -194,9 +389,8 @@ public class WallControllerBlockEntity extends BlockEntity {
         int aisleCnt = 0;
         if (level != null) {
             for (BlockPos fp : boundFixtures) {
-                if (level.isLoaded(fp) && level.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) {
-                    FixtureCategory cat = fbe.getKind().category();
-                    switch (cat) {
+                if (level.isLoaded(fp) && level.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe && fbe.hasFixture()) {
+                    switch (fbe.getKind().category()) {
                         case MAIN_LIGHT -> mainCnt++;
                         case SPOTLIGHT -> spotCnt++;
                         case AMBIENT_AISLE -> aisleCnt++;
@@ -209,8 +403,9 @@ public class WallControllerBlockEntity extends BlockEntity {
                 state.mainOn(), state.mainBrightness(), state.mainRange(),
                 state.spotOn(), state.spotBrightness(), state.spotRange(), state.spotBeamVisible(), state.spotColor(),
                 state.aisleOn(), state.aisleBrightness(), state.aisleRange(),
+                state.program(), currentStepIndex,
                 mainCnt, spotCnt, aisleCnt
-        );
+        ).clamped();
     }
 
     public void onControllerBroken(ServerLevel serverLevel) {
@@ -224,16 +419,16 @@ public class WallControllerBlockEntity extends BlockEntity {
         boundFixtures.clear();
     }
 
-    private void pushStateToBoundFixtures(ServerLevel serverLevel) {
+    private void pushStaticStateToBoundFixtures(ServerLevel serverLevel) {
         pruneInvalidFixtures(serverLevel);
         for (BlockPos fp : new ArrayList<>(boundFixtures)) {
-            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) {
-                syncSingleFixture(fbe);
+            if (serverLevel.isLoaded(fp) && serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe && fbe.hasFixture()) {
+                syncSingleFixtureStatic(fbe);
             }
         }
     }
 
-    private void syncSingleFixture(LightFixtureBlockEntity fbe) {
+    private void syncSingleFixtureStatic(LightFixtureBlockEntity fbe) {
         FixtureCategory cat = fbe.getKind().category();
         boolean master = state.masterOn();
         switch (cat) {
@@ -266,7 +461,7 @@ public class WallControllerBlockEntity extends BlockEntity {
         while (it.hasNext()) {
             BlockPos fp = it.next();
             if (serverLevel.isLoaded(fp)) {
-                if (!(serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity)) {
+                if (!(serverLevel.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) || !fbe.hasFixture()) {
                     it.remove();
                 }
             }
@@ -275,7 +470,7 @@ public class WallControllerBlockEntity extends BlockEntity {
 
     private void updatePanelBlockLitState(ServerLevel serverLevel) {
         BlockState bs = getBlockState();
-        boolean panelActive = state.masterOn() && (state.mainOn() || state.spotOn() || state.aisleOn());
+        boolean panelActive = state.masterOn() && (state.program().running() || state.mainOn() || state.spotOn() || state.aisleOn());
         if (bs.hasProperty(WallControllerBlock.LIT) && bs.getValue(WallControllerBlock.LIT) != panelActive) {
             serverLevel.setBlock(this.worldPosition, bs.setValue(WallControllerBlock.LIT, panelActive), Block.UPDATE_ALL);
         }
@@ -294,6 +489,7 @@ public class WallControllerBlockEntity extends BlockEntity {
         super.saveAdditional(tag, registries);
         state.saveNbt(tag);
         tag.putBoolean("LastRedstone", lastRedstonePowered);
+        tag.putInt("RuntimeStep", currentStepIndex);
         writeFixturesList(tag);
     }
 
@@ -302,6 +498,7 @@ public class WallControllerBlockEntity extends BlockEntity {
         super.loadAdditional(tag, registries);
         this.state = ControllerStateSnapshot.loadNbt(tag);
         this.lastRedstonePowered = tag.getBoolean("LastRedstone");
+        this.currentStepIndex = tag.getInt("RuntimeStep");
         readFixturesList(tag);
     }
 

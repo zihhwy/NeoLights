@@ -236,7 +236,7 @@ public class LightFixtureBlock extends BaseEntityBlock {
     }
 
     @Nullable
-    private static WallControllerBlockEntity findNearestController(ServerLevel level, BlockPos origin, double maxRadius) {
+    public static WallControllerBlockEntity findNearestController(ServerLevel level, BlockPos origin, double maxRadius) {
         int cx0 = origin.getX() >> 4;
         int cz0 = origin.getZ() >> 4;
         int cr = ((int) Math.ceil(maxRadius)) >> 4;

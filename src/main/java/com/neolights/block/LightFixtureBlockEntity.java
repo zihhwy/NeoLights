@@ -4,6 +4,7 @@ import com.neolights.data.BeamColor;
 import com.neolights.data.FixtureKind;
 import com.neolights.registry.ModRegistries;
 import com.neolights.server.LightFieldEngine;
+import com.neolights.util.GimbalMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
@@ -15,20 +16,21 @@ import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * BlockEntity for all 5 NeoLights architectural luminaires.
- * Maintains projected invisible AirLightNodeBlock positions, brightness, range, volumetric beam toggle & color,
- * and optional binding to a WallMasterControllerBlockEntity.
+ * Unified BlockEntity for both standalone NeoLights luminaires AND Swivel Gimbal Mounts.
+ * Supports arbitrary 3D gimbal aiming (baseYaw + basePitch), 4-channel DMX grouping (groupId 0..3),
+ * and 60+ FPS client-interpolated color & moving-head animation transitions.
  */
 public class LightFixtureBlockEntity extends BlockEntity {
     private boolean enabled = true;
@@ -36,15 +38,44 @@ public class LightFixtureBlockEntity extends BlockEntity {
     private int range = 28;
     private boolean showVolumetricBeam = true;
     private BeamColor beamColor = BeamColor.COOL_WHITE;
+    private int groupId = 0;
+
+    // For SwivelMountBlock: which luminaire is currently mounted on this gimbal (null if empty)
+    @Nullable
+    private FixtureKind mountedKind = null;
+    private float baseYaw = 0.0F;
+    private float basePitch = 0.0F;
+
+    // Program animation transition state (interpolated frame-by-frame on the client!)
+    private boolean animActive = false;
+    private BeamColor animFromColor = BeamColor.COOL_WHITE;
+    private BeamColor animToColor = BeamColor.COOL_WHITE;
+    private float animFromYawOff = 0.0F;
+    private float animToYawOff = 0.0F;
+    private float animFromPitchOff = 0.0F;
+    private float animToPitchOff = 0.0F;
+    private long animStartGameTime = 0L;
+    private int animDurationTicks = 20;
+    private boolean animSmooth = true;
+
     @Nullable
     private BlockPos controllerPos = null;
 
     private final List<BlockPos> projectedNodes = new ArrayList<>();
     private boolean needsInitialProjection = true;
+    private boolean lightFieldDirty = false;
     private int healTicker = 0;
+    private int dirtyCooldown = 0;
+
+    // Track last projected parameters to avoid redundant world block updates during color-only transitions
+    private boolean lastProjectedEnabled = false;
+    private int lastProjectedBrightness = -1;
+    private int lastProjectedRange = -1;
+    private Vec3 lastProjectedAim = Vec3.ZERO;
 
     public LightFixtureBlockEntity(BlockPos pos, BlockState state) {
         super(ModRegistries.LIGHT_FIXTURE_BE.get(), pos, state);
+        this.groupId = Math.floorMod((pos.getX() >> 1) + (pos.getZ() >> 1), 4);
         if (state.getBlock() instanceof LightFixtureBlock fb) {
             FixtureKind k = fb.getKind();
             this.brightness = k.defaultBrightness();
@@ -52,20 +83,37 @@ public class LightFixtureBlockEntity extends BlockEntity {
         }
     }
 
-    public FixtureKind getKind() {
+    public boolean isGimbalMount() {
+        return getBlockState().getBlock() instanceof SwivelMountBlock;
+    }
+
+    public boolean hasFixture() {
+        return !isGimbalMount() || mountedKind != null;
+    }
+
+    @Nullable
+    public FixtureKind getKindOrNull() {
         if (getBlockState().getBlock() instanceof LightFixtureBlock fb) {
             return fb.getKind();
         }
-        return FixtureKind.PANEL_LIGHT;
+        return mountedKind;
+    }
+
+    public FixtureKind getKind() {
+        FixtureKind k = getKindOrNull();
+        return k == null ? FixtureKind.SPOTLIGHT : k;
     }
 
     public Direction getFacing() {
         BlockState bs = getBlockState();
-        return bs.hasProperty(LightFixtureBlock.FACING) ? bs.getValue(LightFixtureBlock.FACING) : Direction.DOWN;
+        if (bs.hasProperty(LightFixtureBlock.FACING)) {
+            return bs.getValue(LightFixtureBlock.FACING);
+        }
+        return Direction.DOWN;
     }
 
     public boolean isEnabled() {
-        return enabled;
+        return hasFixture() && enabled;
     }
 
     public int getBrightness() {
@@ -84,6 +132,23 @@ public class LightFixtureBlockEntity extends BlockEntity {
         return beamColor;
     }
 
+    public int getGroupId() {
+        return groupId;
+    }
+
+    public void setGroupId(int groupId) {
+        this.groupId = Math.floorMod(groupId, 4);
+        syncToClients();
+    }
+
+    public float getBaseYaw() {
+        return baseYaw;
+    }
+
+    public float getBasePitch() {
+        return basePitch;
+    }
+
     @Nullable
     public BlockPos getControllerPos() {
         return controllerPos;
@@ -91,71 +156,281 @@ public class LightFixtureBlockEntity extends BlockEntity {
 
     public void setControllerPos(@Nullable BlockPos pos) {
         this.controllerPos = pos == null ? null : pos.immutable();
-        this.setChanged();
-        if (this.level instanceof ServerLevel sl) {
-            sl.sendBlockUpdated(this.worldPosition, getBlockState(), getBlockState(), Block.UPDATE_ALL);
+        if (pos == null) {
+            this.animActive = false;
         }
+        syncToClients();
     }
 
+    /**
+     * Installs a luminaire onto an empty SwivelMountBlock.
+     */
+    public void installGimbalFixture(ServerLevel serverLevel, FixtureKind kind) {
+        this.mountedKind = kind;
+        this.enabled = true;
+        this.brightness = kind.defaultBrightness();
+        this.range = kind.defaultRange();
+        this.showVolumetricBeam = true;
+        this.beamColor = kind == FixtureKind.AISLE_STEP_LIGHT ? BeamColor.WARM_GOLD : BeamColor.COOL_WHITE;
+        this.baseYaw = 0.0F;
+        // On vertical walls, default to -30 degrees downward tilt (just like Figure 3!)
+        this.basePitch = getFacing().getAxis().isHorizontal() ? -30.0F : 0.0F;
+        this.animActive = false;
+
+        BlockState bs = getBlockState();
+        if (bs.getBlock() instanceof SwivelMountBlock) {
+            bs = bs.setValue(SwivelMountBlock.HAS_FIXTURE, true)
+                    .setValue(SwivelMountBlock.LIT, true);
+            serverLevel.setBlock(this.worldPosition, bs, Block.UPDATE_ALL);
+        }
+        refreshLightField(serverLevel);
+    }
+
+    /**
+     * Removes the mounted luminaire from a SwivelMountBlock and returns its ItemStack.
+     */
+    public ItemStack removeGimbalFixture(ServerLevel serverLevel) {
+        if (this.mountedKind == null) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack drop = stackForKind(this.mountedKind);
+        LightFieldEngine.clearNodes(serverLevel, this.projectedNodes);
+        this.projectedNodes.clear();
+        if (this.controllerPos != null && serverLevel.isLoaded(this.controllerPos)
+                && serverLevel.getBlockEntity(this.controllerPos) instanceof WallControllerBlockEntity ctrl) {
+            ctrl.unregisterFixture(this.worldPosition);
+        }
+        this.controllerPos = null;
+        this.mountedKind = null;
+        this.animActive = false;
+        this.lastProjectedEnabled = false;
+
+        BlockState bs = getBlockState();
+        if (bs.getBlock() instanceof SwivelMountBlock) {
+            bs = bs.setValue(SwivelMountBlock.HAS_FIXTURE, false)
+                    .setValue(SwivelMountBlock.LIT, false);
+            serverLevel.setBlock(this.worldPosition, bs, Block.UPDATE_ALL);
+        }
+        syncToClients();
+        return drop;
+    }
+
+    public static ItemStack stackForKind(FixtureKind kind) {
+        return switch (kind) {
+            case PANEL_LIGHT -> new ItemStack(ModRegistries.PANEL_LIGHT_BLOCK.get());
+            case HIGHBAY_LIGHT -> new ItemStack(ModRegistries.HIGHBAY_LIGHT_BLOCK.get());
+            case SPOTLIGHT -> new ItemStack(ModRegistries.SPOTLIGHT_BLOCK.get());
+            case LINEAR_TUBE -> new ItemStack(ModRegistries.LINEAR_TUBE_BLOCK.get());
+            case AISLE_STEP_LIGHT -> new ItemStack(ModRegistries.AISLE_STEP_LIGHT_BLOCK.get());
+        };
+    }
+
+    public void setGimbalAngles(ServerLevel serverLevel, float yawDeg, float pitchDeg) {
+        this.baseYaw = Mth.clamp(yawDeg, -80.0F, 80.0F);
+        this.basePitch = Mth.clamp(pitchDeg, -80.0F, 80.0F);
+        refreshLightField(serverLevel);
+    }
+
+    /**
+     * Computes current world-space aim vector on the server.
+     */
+    public Vec3 getCurrentServerAimVector() {
+        Direction f = getFacing();
+        if (!isGimbalMount()) {
+            return new Vec3(f.getStepX(), f.getStepY(), f.getStepZ());
+        }
+        float yaw = Mth.clamp(baseYaw + (animActive ? animToYawOff : 0.0F), -82.0F, 82.0F);
+        float pitch = Mth.clamp(basePitch + (animActive ? animToPitchOff : 0.0F), -82.0F, 82.0F);
+        return GimbalMath.computeAimVector(f, yaw, pitch);
+    }
+
+    /**
+     * Computes smooth frame-interpolated client aim vector at partialTick (60-240 FPS!).
+     */
+    public Vec3 getClientRenderAimVector(float partialTick) {
+        Direction f = getFacing();
+        if (!isGimbalMount()) {
+            return new Vec3(f.getStepX(), f.getStepY(), f.getStepZ());
+        }
+        float t = computeAnimProgress(partialTick);
+        float yawOff = animActive ? (animSmooth ? Mth.lerp(t, animFromYawOff, animToYawOff) : animToYawOff) : 0.0F;
+        float pitchOff = animActive ? (animSmooth ? Mth.lerp(t, animFromPitchOff, animToPitchOff) : animToPitchOff) : 0.0F;
+        return GimbalMath.computeAimVector(f,
+                Mth.clamp(baseYaw + yawOff, -82.0F, 82.0F),
+                Mth.clamp(basePitch + pitchOff, -82.0F, 82.0F));
+    }
+
+    /**
+     * Computes smooth frame-interpolated client ARGB color at partialTick.
+     */
+    public int getClientRenderArgb(float partialTick) {
+        FixtureKind k = getKind();
+        if (animActive && k == FixtureKind.SPOTLIGHT) {
+            if (animSmooth) {
+                return BeamColor.lerpArgb(animFromColor, animToColor, computeAnimProgress(partialTick));
+            }
+            return animToColor.argb();
+        }
+        if (k == FixtureKind.SPOTLIGHT) {
+            return beamColor.argb();
+        }
+        return k == FixtureKind.AISLE_STEP_LIGHT ? 0xFFFFD88A : 0xFFF5FAFF;
+    }
+
+    private float computeAnimProgress(float partialTick) {
+        if (!animActive || this.level == null || animDurationTicks <= 0) {
+            return 1.0F;
+        }
+        float elapsed = (this.level.getGameTime() - animStartGameTime) + partialTick;
+        return Mth.clamp(elapsed / (float) animDurationTicks, 0.0F, 1.0F);
+    }
+
+    /**
+     * Static/manual circuit push from WallControllerBlockEntity (stops any active program animation).
+     */
     public void applyCircuitState(boolean on, int newBrightness, int newRange,
                                   boolean volumetricBeam, @Nullable BeamColor overrideColor) {
+        if (!hasFixture()) {
+            return;
+        }
         FixtureKind k = getKind();
         int clampedB = Mth.clamp(newBrightness, 1, 15);
         int clampedR = Mth.clamp(newRange, 1, k.maxRange());
         BeamColor nextCol = overrideColor == null ? this.beamColor : overrideColor;
 
-        boolean changed = (this.enabled != on)
-                || (this.brightness != clampedB)
-                || (this.range != clampedR)
-                || (this.showVolumetricBeam != volumetricBeam)
-                || (this.beamColor != nextCol);
-
+        this.animActive = false;
         this.enabled = on;
         this.brightness = clampedB;
         this.range = clampedR;
         this.showVolumetricBeam = volumetricBeam;
         this.beamColor = nextCol;
 
-        if (changed && this.level instanceof ServerLevel serverLevel) {
-            refreshLightField(serverLevel);
+        if (this.level instanceof ServerLevel serverLevel) {
+            updateLitBlockProperty(serverLevel);
+            if (needsWorldLightRebuild()) {
+                refreshLightField(serverLevel);
+            } else {
+                syncToClients();
+            }
         } else {
             this.setChanged();
         }
     }
 
+    /**
+     * Dynamic timeline step push from WallControllerBlockEntity's DMX program engine!
+     */
+    public void applyProgramCue(ServerLevel serverLevel,
+                                boolean on, int cueBrightness, int cueRange, boolean volumetricBeam,
+                                BeamColor fromCol, BeamColor toCol,
+                                float fromYawOff, float toYawOff,
+                                float fromPitchOff, float toPitchOff,
+                                int stepDurationTicks, boolean smoothFade) {
+        if (!hasFixture()) {
+            return;
+        }
+        FixtureKind k = getKind();
+        this.enabled = on;
+        if (on && cueBrightness > 0) {
+            this.brightness = Mth.clamp(cueBrightness, 1, 15);
+        }
+        this.range = Mth.clamp(cueRange, 1, k.maxRange());
+        this.showVolumetricBeam = volumetricBeam;
+        this.beamColor = toCol == null ? this.beamColor : toCol;
+
+        this.animActive = true;
+        this.animFromColor = fromCol == null ? this.beamColor : fromCol;
+        this.animToColor = this.beamColor;
+        this.animFromYawOff = fromYawOff;
+        this.animToYawOff = toYawOff;
+        this.animFromPitchOff = fromPitchOff;
+        this.animToPitchOff = toPitchOff;
+        this.animStartGameTime = serverLevel.getGameTime();
+        this.animDurationTicks = Math.max(1, stepDurationTicks);
+        this.animSmooth = smoothFade;
+
+        updateLitBlockProperty(serverLevel);
+        // Only schedule world AirLightNodeBlock updates if power/brightness/aim shifted meaningfully
+        if (needsWorldLightRebuild()) {
+            if (stepDurationTicks >= 10) {
+                refreshLightField(serverLevel);
+            } else {
+                this.lightFieldDirty = true;
+            }
+        } else {
+            syncToClients();
+        }
+    }
+
+    private boolean needsWorldLightRebuild() {
+        boolean effOn = isEnabled();
+        if (effOn != lastProjectedEnabled) {
+            return true;
+        }
+        if (!effOn) {
+            return false;
+        }
+        if (Math.abs(this.brightness - lastProjectedBrightness) >= 2
+                || this.range != lastProjectedRange) {
+            return true;
+        }
+        Vec3 curAim = getCurrentServerAimVector();
+        return lastProjectedAim.lengthSqr() < 0.5D || curAim.dot(lastProjectedAim) < 0.985D;
+    }
+
     public void togglePower() {
+        if (!hasFixture()) return;
         applyCircuitState(!this.enabled, this.brightness, this.range, this.showVolumetricBeam, this.beamColor);
     }
 
     public BeamColor cycleBeamColor() {
         BeamColor next = this.beamColor.next();
         this.beamColor = next;
-        this.setChanged();
-        if (this.level instanceof ServerLevel sl) {
-            sl.sendBlockUpdated(this.worldPosition, getBlockState(), getBlockState(), Block.UPDATE_ALL);
-        }
+        this.animActive = false;
+        syncToClients();
         return next;
+    }
+
+    private void updateLitBlockProperty(ServerLevel serverLevel) {
+        BlockState bs = getBlockState();
+        boolean litVal = isEnabled();
+        if (bs.hasProperty(LightFixtureBlock.LIT) && bs.getValue(LightFixtureBlock.LIT) != litVal) {
+            bs = bs.setValue(LightFixtureBlock.LIT, litVal);
+            serverLevel.setBlock(this.worldPosition, bs, Block.UPDATE_ALL);
+        }
     }
 
     public void refreshLightField(ServerLevel serverLevel) {
         LightFieldEngine.clearNodes(serverLevel, this.projectedNodes);
         this.projectedNodes.clear();
 
-        BlockState bs = getBlockState();
-        if (bs.hasProperty(LightFixtureBlock.LIT) && bs.getValue(LightFixtureBlock.LIT) != this.enabled) {
-            bs = bs.setValue(LightFixtureBlock.LIT, this.enabled);
-            serverLevel.setBlock(this.worldPosition, bs, Block.UPDATE_ALL);
-        }
+        updateLitBlockProperty(serverLevel);
 
-        if (this.enabled) {
+        boolean effOn = isEnabled();
+        Vec3 curAim = getCurrentServerAimVector();
+        if (effOn) {
             List<BlockPos> placed = LightFieldEngine.projectLightField(
-                    serverLevel, this.worldPosition, getFacing(), getKind(), true, this.brightness, this.range
+                    serverLevel, this.worldPosition, getFacing(), curAim,
+                    getKind(), true, this.brightness, this.range
             );
             this.projectedNodes.addAll(placed);
         }
 
+        this.lastProjectedEnabled = effOn;
+        this.lastProjectedBrightness = this.brightness;
+        this.lastProjectedRange = this.range;
+        this.lastProjectedAim = curAim;
+        this.lightFieldDirty = false;
+
+        syncToClients();
+    }
+
+    public void syncToClients() {
         this.setChanged();
-        serverLevel.sendBlockUpdated(this.worldPosition, bs, bs, Block.UPDATE_ALL);
+        if (this.level instanceof ServerLevel sl) {
+            BlockState bs = getBlockState();
+            sl.sendBlockUpdated(this.worldPosition, bs, bs, Block.UPDATE_ALL);
+        }
     }
 
     public void onBroken(ServerLevel serverLevel) {
@@ -173,19 +448,30 @@ public class LightFixtureBlockEntity extends BlockEntity {
         }
         if (be.needsInitialProjection) {
             be.needsInitialProjection = false;
-            be.refreshLightField(serverLevel);
+            if (be.hasFixture()) {
+                be.refreshLightField(serverLevel);
+            }
             return;
         }
-        // Calm self-healing check every 60 ticks (3s) so overlapping lights restore shared air nodes if a neighbor turns off
-        if (be.enabled && !be.projectedNodes.isEmpty()) {
+        if (be.lightFieldDirty) {
+            be.dirtyCooldown++;
+            if (be.dirtyCooldown >= 8) {
+                be.dirtyCooldown = 0;
+                be.refreshLightField(serverLevel);
+            }
+        }
+        if (be.isEnabled() && !be.projectedNodes.isEmpty()) {
             be.healTicker++;
             if (be.healTicker >= 60) {
                 be.healTicker = 0;
                 Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
+                int effLight = be.getKind() == FixtureKind.AISLE_STEP_LIGHT
+                        ? Math.min(be.brightness, 8)
+                        : Mth.clamp(be.brightness, 1, 15);
                 for (BlockPos np : be.projectedNodes) {
                     if (serverLevel.isLoaded(np) && serverLevel.getBlockState(np).isAir()) {
                         serverLevel.setBlock(np,
-                                nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, Mth.clamp(be.brightness, 1, 15)),
+                                nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, effLight),
                                 Block.UPDATE_ALL);
                     }
                 }
@@ -196,19 +482,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
     @Override
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
-        tag.putBoolean("Enabled", enabled);
-        tag.putInt("Brightness", brightness);
-        tag.putInt("Range", range);
-        tag.putBoolean("VolumetricBeam", showVolumetricBeam);
-        tag.putString("BeamColor", beamColor.name());
-        if (controllerPos != null) {
-            tag.putBoolean("HasCtrl", true);
-            tag.putInt("CtrlX", controllerPos.getX());
-            tag.putInt("CtrlY", controllerPos.getY());
-            tag.putInt("CtrlZ", controllerPos.getZ());
-        } else {
-            tag.putBoolean("HasCtrl", false);
-        }
+        writeCommonTag(tag);
         ListTag list = new ListTag();
         for (BlockPos p : projectedNodes) {
             CompoundTag pt = new CompoundTag();
@@ -220,6 +494,44 @@ public class LightFixtureBlockEntity extends BlockEntity {
         tag.put("Nodes", list);
     }
 
+    private void writeCommonTag(CompoundTag tag) {
+        tag.putBoolean("Enabled", enabled);
+        tag.putInt("Brightness", brightness);
+        tag.putInt("Range", range);
+        tag.putBoolean("VolumetricBeam", showVolumetricBeam);
+        tag.putString("BeamColor", beamColor.name());
+        tag.putInt("GroupId", groupId);
+        if (mountedKind != null) {
+            tag.putString("MountedKind", mountedKind.name());
+        } else {
+            tag.putString("MountedKind", "");
+        }
+        tag.putFloat("BaseYaw", baseYaw);
+        tag.putFloat("BasePitch", basePitch);
+
+        tag.putBoolean("AnimActive", animActive);
+        if (animActive) {
+            tag.putString("AnimFromCol", animFromColor.name());
+            tag.putString("AnimToCol", animToColor.name());
+            tag.putFloat("AnimFromYaw", animFromYawOff);
+            tag.putFloat("AnimToYaw", animToYawOff);
+            tag.putFloat("AnimFromPitch", animFromPitchOff);
+            tag.putFloat("AnimToPitch", animToPitchOff);
+            tag.putLong("AnimStart", animStartGameTime);
+            tag.putInt("AnimDur", animDurationTicks);
+            tag.putBoolean("AnimSmooth", animSmooth);
+        }
+
+        if (controllerPos != null) {
+            tag.putBoolean("HasCtrl", true);
+            tag.putInt("CtrlX", controllerPos.getX());
+            tag.putInt("CtrlY", controllerPos.getY());
+            tag.putInt("CtrlZ", controllerPos.getZ());
+        } else {
+            tag.putBoolean("HasCtrl", false);
+        }
+    }
+
     @Override
     protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.loadAdditional(tag, registries);
@@ -228,11 +540,40 @@ public class LightFixtureBlockEntity extends BlockEntity {
         this.range = tag.contains("Range") ? Mth.clamp(tag.getInt("Range"), 1, 56) : 28;
         this.showVolumetricBeam = !tag.contains("VolumetricBeam") || tag.getBoolean("VolumetricBeam");
         this.beamColor = BeamColor.fromName(tag.getString("BeamColor"));
+        this.groupId = tag.contains("GroupId") ? Math.floorMod(tag.getInt("GroupId"), 4) : 0;
+
+        String mk = tag.getString("MountedKind");
+        this.mountedKind = null;
+        if (!mk.isEmpty()) {
+            for (FixtureKind fk : FixtureKind.values()) {
+                if (fk.name().equalsIgnoreCase(mk)) {
+                    this.mountedKind = fk;
+                    break;
+                }
+            }
+        }
+        this.baseYaw = tag.getFloat("BaseYaw");
+        this.basePitch = tag.getFloat("BasePitch");
+
+        this.animActive = tag.getBoolean("AnimActive");
+        if (this.animActive) {
+            this.animFromColor = BeamColor.fromName(tag.getString("AnimFromCol"));
+            this.animToColor = BeamColor.fromName(tag.getString("AnimToCol"));
+            this.animFromYawOff = tag.getFloat("AnimFromYaw");
+            this.animToYawOff = tag.getFloat("AnimToYaw");
+            this.animFromPitchOff = tag.getFloat("AnimFromPitch");
+            this.animToPitchOff = tag.getFloat("AnimToPitch");
+            this.animStartGameTime = tag.getLong("AnimStart");
+            this.animDurationTicks = Math.max(1, tag.getInt("AnimDur"));
+            this.animSmooth = tag.getBoolean("AnimSmooth");
+        }
+
         if (tag.getBoolean("HasCtrl")) {
             this.controllerPos = new BlockPos(tag.getInt("CtrlX"), tag.getInt("CtrlY"), tag.getInt("CtrlZ"));
         } else {
             this.controllerPos = null;
         }
+
         this.projectedNodes.clear();
         if (tag.contains("Nodes", Tag.TAG_LIST)) {
             ListTag list = tag.getList("Nodes", Tag.TAG_COMPOUND);
@@ -246,17 +587,7 @@ public class LightFixtureBlockEntity extends BlockEntity {
     @Override
     public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
         CompoundTag tag = super.getUpdateTag(registries);
-        tag.putBoolean("Enabled", enabled);
-        tag.putInt("Brightness", brightness);
-        tag.putInt("Range", range);
-        tag.putBoolean("VolumetricBeam", showVolumetricBeam);
-        tag.putString("BeamColor", beamColor.name());
-        if (controllerPos != null) {
-            tag.putBoolean("HasCtrl", true);
-            tag.putInt("CtrlX", controllerPos.getX());
-            tag.putInt("CtrlY", controllerPos.getY());
-            tag.putInt("CtrlZ", controllerPos.getZ());
-        }
+        writeCommonTag(tag);
         return tag;
     }
 

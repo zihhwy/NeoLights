@@ -1,8 +1,11 @@
 package com.neolights.network;
 
 import com.neolights.NeoLightsMod;
+import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
+import com.neolights.data.BeamColor;
 import com.neolights.data.ControllerStateSnapshot;
+import com.neolights.data.FixtureKind;
 import com.neolights.data.ScenePreset;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.core.BlockPos;
@@ -15,6 +18,8 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.Containers;
+import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -24,9 +29,19 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 @EventBusSubscriber(modid = NeoLightsMod.MOD_ID, bus = EventBusSubscriber.Bus.MOD)
 public final class ModNetwork {
+    // Wall Controller actions
     public static final int ACTION_UPDATE_STATE = 0;
     public static final int ACTION_APPLY_PRESET = 1;
     public static final int ACTION_SCAN_NEARBY = 2;
+    public static final int ACTION_LOAD_TEMPLATE = 3;
+    public static final int ACTION_AUTO_GROUP = 4;
+
+    // Gimbal Mount actions
+    public static final int GIMBAL_SET_ANGLES = 0;
+    public static final int GIMBAL_TOGGLE_POWER = 1;
+    public static final int GIMBAL_CYCLE_COLOR = 2;
+    public static final int GIMBAL_SET_GROUP = 3;
+    public static final int GIMBAL_DETACH_FIXTURE = 4;
 
     private static volatile ClientPacketHandler clientHandler;
 
@@ -39,14 +54,13 @@ public final class ModNetwork {
 
     @SubscribeEvent
     public static void registerPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("1");
+        PayloadRegistrar registrar = event.registrar("2");
         registrar.playToClient(OpenControllerGuiPayload.TYPE, OpenControllerGuiPayload.STREAM_CODEC, OpenControllerGuiPayload::handle);
         registrar.playToServer(ControllerActionPayload.TYPE, ControllerActionPayload.STREAM_CODEC, ControllerActionPayload::handle);
+        registrar.playToClient(OpenGimbalGuiPayload.TYPE, OpenGimbalGuiPayload.STREAM_CODEC, OpenGimbalGuiPayload::handle);
+        registrar.playToServer(GimbalActionPayload.TYPE, GimbalActionPayload.STREAM_CODEC, GimbalActionPayload::handle);
     }
 
-    /**
-     * Server -> Client: Opens or live-refreshes the Wall Lighting Controller Screen.
-     */
     public record OpenControllerGuiPayload(BlockPos pos, ControllerStateSnapshot state) implements CustomPacketPayload {
         public static final Type<OpenControllerGuiPayload> TYPE =
                 new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_controller_gui"));
@@ -63,9 +77,7 @@ public final class ModNetwork {
 
         private static OpenControllerGuiPayload decode(ByteBuf raw) {
             FriendlyByteBuf buf = new FriendlyByteBuf(raw);
-            BlockPos pos = buf.readBlockPos();
-            ControllerStateSnapshot state = ControllerStateSnapshot.readBuf(buf);
-            return new OpenControllerGuiPayload(pos, state);
+            return new OpenControllerGuiPayload(buf.readBlockPos(), ControllerStateSnapshot.readBuf(buf));
         }
 
         @Override
@@ -83,9 +95,6 @@ public final class ModNetwork {
         }
     }
 
-    /**
-     * Client -> Server: Updates circuit parameters, triggers a scene preset, or scans nearby fixtures.
-     */
     public record ControllerActionPayload(
             BlockPos pos,
             int actionType,
@@ -109,6 +118,15 @@ public final class ModNetwork {
 
         public static ControllerActionPayload scanNearby(BlockPos pos, int radius) {
             return new ControllerActionPayload(pos, ACTION_SCAN_NEARBY, radius, ControllerStateSnapshot.createDefault());
+        }
+
+        public static ControllerActionPayload loadTemplate(BlockPos pos, int templateId, boolean runNow) {
+            int packed = (templateId & 0xFF) | (runNow ? 0x100 : 0);
+            return new ControllerActionPayload(pos, ACTION_LOAD_TEMPLATE, packed, ControllerStateSnapshot.createDefault());
+        }
+
+        public static ControllerActionPayload autoAssignGroups(BlockPos pos) {
+            return new ControllerActionPayload(pos, ACTION_AUTO_GROUP, 0, ControllerStateSnapshot.createDefault());
         }
 
         private static void encode(ByteBuf raw, ControllerActionPayload p) {
@@ -136,14 +154,10 @@ public final class ModNetwork {
 
         public static void handle(ControllerActionPayload payload, IPayloadContext context) {
             context.enqueueWork(() -> {
-                if (!(context.player() instanceof ServerPlayer player)) {
+                if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel serverLevel)) {
                     return;
                 }
-                if (!(player.level() instanceof ServerLevel serverLevel)) {
-                    return;
-                }
-                if (!serverLevel.isLoaded(payload.pos)
-                        || player.distanceToSqr(payload.pos.getCenter()) > 128.0D * 128.0D) {
+                if (!serverLevel.isLoaded(payload.pos) || player.distanceToSqr(payload.pos.getCenter()) > 128.0D * 128.0D) {
                     return;
                 }
                 if (!(serverLevel.getBlockEntity(payload.pos) instanceof WallControllerBlockEntity ctrl)) {
@@ -166,11 +180,180 @@ public final class ModNetwork {
                                 "§a📡 扫描完成 (" + radius + "格): 新增 §e" + newly + " §a盏，共管控 §b" + snapAfter.totalCount() + " §a盏灯具"),
                                 true);
                     }
+                    case ACTION_LOAD_TEMPLATE -> {
+                        int tid = payload.intArg & 0xFF;
+                        boolean runNow = (payload.intArg & 0x100) != 0;
+                        ctrl.applyProgramTemplate(serverLevel, tid, runNow);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.BLOCKS, 0.5F, 1.35F);
+                    }
+                    case ACTION_AUTO_GROUP -> {
+                        int count = ctrl.autoAssignGroupsByPosition(serverLevel);
+                        serverLevel.playSound(null, payload.pos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.BLOCKS, 0.5F, 1.3F);
+                        player.displayClientMessage(Component.literal(
+                                "§a✔ 已按空间顺序为 §e" + count + " §a盏灯具自动分配 1~4 联动编组"), true);
+                    }
                     default -> {
                     }
                 }
 
                 PacketDistributor.sendToPlayer(player, new OpenControllerGuiPayload(payload.pos, ctrl.createSnapshot(serverLevel)));
+            });
+        }
+    }
+
+    /**
+     * Server -> Client: Opens or updates the Swivel Gimbal Mount aiming console.
+     */
+    public record OpenGimbalGuiPayload(
+            BlockPos pos,
+            FixtureKind kind,
+            boolean enabled,
+            float yawDeg,
+            float pitchDeg,
+            int groupId,
+            BeamColor color
+    ) implements CustomPacketPayload {
+        public static final Type<OpenGimbalGuiPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "open_gimbal_gui"));
+        public static final StreamCodec<ByteBuf, OpenGimbalGuiPayload> STREAM_CODEC = StreamCodec.of(
+                OpenGimbalGuiPayload::encode,
+                OpenGimbalGuiPayload::decode
+        );
+
+        public static OpenGimbalGuiPayload fromEntity(LightFixtureBlockEntity be) {
+            return new OpenGimbalGuiPayload(
+                    be.getBlockPos(),
+                    be.getKind(),
+                    be.isEnabled(),
+                    be.getBaseYaw(),
+                    be.getBasePitch(),
+                    be.getGroupId(),
+                    be.getBeamColor()
+            );
+        }
+
+        private static void encode(ByteBuf raw, OpenGimbalGuiPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            buf.writeEnum(p.kind);
+            buf.writeBoolean(p.enabled);
+            buf.writeFloat(p.yawDeg);
+            buf.writeFloat(p.pitchDeg);
+            buf.writeVarInt(p.groupId);
+            buf.writeUtf(p.color.name());
+        }
+
+        private static OpenGimbalGuiPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            return new OpenGimbalGuiPayload(
+                    buf.readBlockPos(),
+                    buf.readEnum(FixtureKind.class),
+                    buf.readBoolean(),
+                    buf.readFloat(),
+                    buf.readFloat(),
+                    buf.readVarInt(),
+                    BeamColor.fromName(buf.readUtf(32))
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(OpenGimbalGuiPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                ClientPacketHandler h = clientHandler;
+                if (h != null) {
+                    h.onOpenGimbalGui(payload);
+                }
+            });
+        }
+    }
+
+    /**
+     * Client -> Server: Updates gimbal pan/tilt angles, group ID, color, power, or detaches fixture.
+     */
+    public record GimbalActionPayload(
+            BlockPos pos,
+            int action,
+            float yawDeg,
+            float pitchDeg,
+            int intArg
+    ) implements CustomPacketPayload {
+        public static final Type<GimbalActionPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "gimbal_action"));
+        public static final StreamCodec<ByteBuf, GimbalActionPayload> STREAM_CODEC = StreamCodec.of(
+                GimbalActionPayload::encode,
+                GimbalActionPayload::decode
+        );
+
+        public static GimbalActionPayload setAngles(BlockPos pos, float yaw, float pitch) {
+            return new GimbalActionPayload(pos, GIMBAL_SET_ANGLES, yaw, pitch, 0);
+        }
+
+        public static GimbalActionPayload simple(BlockPos pos, int action, int intArg) {
+            return new GimbalActionPayload(pos, action, 0.0F, 0.0F, intArg);
+        }
+
+        private static void encode(ByteBuf raw, GimbalActionPayload p) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            buf.writeBlockPos(p.pos);
+            buf.writeVarInt(p.action);
+            buf.writeFloat(p.yawDeg);
+            buf.writeFloat(p.pitchDeg);
+            buf.writeVarInt(p.intArg);
+        }
+
+        private static GimbalActionPayload decode(ByteBuf raw) {
+            FriendlyByteBuf buf = new FriendlyByteBuf(raw);
+            return new GimbalActionPayload(
+                    buf.readBlockPos(),
+                    buf.readVarInt(),
+                    buf.readFloat(),
+                    buf.readFloat(),
+                    buf.readVarInt()
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+
+        public static void handle(GimbalActionPayload payload, IPayloadContext context) {
+            context.enqueueWork(() -> {
+                if (!(context.player() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel serverLevel)) {
+                    return;
+                }
+                if (!serverLevel.isLoaded(payload.pos) || player.distanceToSqr(payload.pos.getCenter()) > 96.0D * 96.0D) {
+                    return;
+                }
+                if (!(serverLevel.getBlockEntity(payload.pos) instanceof LightFixtureBlockEntity be)
+                        || !be.isGimbalMount() || !be.hasFixture()) {
+                    return;
+                }
+
+                switch (payload.action) {
+                    case GIMBAL_SET_ANGLES -> be.setGimbalAngles(serverLevel, payload.yawDeg, payload.pitchDeg);
+                    case GIMBAL_TOGGLE_POWER -> be.togglePower();
+                    case GIMBAL_CYCLE_COLOR -> be.cycleBeamColor();
+                    case GIMBAL_SET_GROUP -> be.setGroupId(payload.intArg);
+                    case GIMBAL_DETACH_FIXTURE -> {
+                        ItemStack removed = be.removeGimbalFixture(serverLevel);
+                        if (!removed.isEmpty() && !player.getAbilities().instabuild) {
+                            if (!player.getInventory().add(removed)) {
+                                Containers.dropItemStack(serverLevel, payload.pos.getX() + 0.5D,
+                                        payload.pos.getY() + 0.5D, payload.pos.getZ() + 0.5D, removed);
+                            }
+                        }
+                        serverLevel.playSound(null, payload.pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.65F, 1.2F);
+                        return;
+                    }
+                    default -> {
+                    }
+                }
+                PacketDistributor.sendToPlayer(player, OpenGimbalGuiPayload.fromEntity(be));
             });
         }
     }

@@ -19,15 +19,21 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 
 /**
- * Renders full-bright self-emissive glowing lenses on active NeoLights fixtures
- * AND smooth 3D volumetric spotlight cones (occluded cleanly at walls/floors!).
+ * Renders:
+ * 1. Articulated 3D gimbal luminaire heads rotated smoothly by (yaw, pitch) on SwivelMountBlocks.
+ * 2. Full-bright self-emissive lenses/diffusers (interpolating DMX program colors at full monitor FPS).
+ * 3. Wall/floor-occluded 3D volumetric spotlight cones along any arbitrary 3D aim vector!
  */
 public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlockEntity> {
     private static final ResourceLocation GLOW_TEX =
             ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "textures/entity/beam_glow.png");
+    private static final ResourceLocation HOUSING_TEX =
+            ResourceLocation.fromNamespaceAndPath(NeoLightsMod.MOD_ID, "textures/block/housing_dark.png");
 
     public LightFixtureRenderer(BlockEntityRendererProvider.Context ctx) {
     }
@@ -35,30 +41,38 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
     @Override
     public void render(LightFixtureBlockEntity be, float partialTick, PoseStack poseStack,
                        MultiBufferSource bufferSource, int packedLight, int packedOverlay) {
-        if (!be.isEnabled()) {
+        if (!be.hasFixture()) {
+            return;
+        }
+
+        boolean isGimbal = be.isGimbalMount();
+        boolean on = be.isEnabled();
+        if (!isGimbal && !on) {
             return;
         }
 
         FixtureKind kind = be.getKind();
-        Direction facing = be.getFacing();
-        int argb = kind == FixtureKind.SPOTLIGHT ? be.getBeamColor().argb()
-                : (kind == FixtureKind.AISLE_STEP_LIGHT ? 0xFFFFD88A : 0xFFF5FAFF);
-
+        Direction mountFacing = be.getFacing();
+        int argb = be.getClientRenderArgb(partialTick);
         int r = (argb >>> 16) & 0xFF;
         int g = (argb >>> 8) & 0xFF;
         int b = argb & 0xFF;
-        float dimRatio = Mth.clamp(be.getBrightness() / 15.0F, 0.25F, 1.0F);
+        float dimRatio = on ? Mth.clamp(be.getBrightness() / 15.0F, 0.28F, 1.0F) : 0.0F;
 
+        if (isGimbal) {
+            renderGimbalAssembly(be, kind, mountFacing, on, r, g, b, dimRatio, partialTick,
+                    poseStack, bufferSource, packedLight);
+            return;
+        }
+
+        // Standard surface-mounted luminaire emissive lens + axis-aligned volumetric beam
         poseStack.pushPose();
         poseStack.translate(0.5F, 0.5F, 0.5F);
-        rotateToDirection(poseStack, facing);
-        // After rotateToDirection, local +Y points in the light emission direction (FACING),
-        // and y = -0.5F is the mounting wall/ceiling face!
+        rotateToDirection(poseStack, mountFacing);
 
         Matrix4f pose = poseStack.last().pose();
         VertexConsumer solidGlow = bufferSource.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX));
 
-        // 1. Render crisp self-emissive glowing diffuser face so active lights look genuinely bright in dark halls
         switch (kind) {
             case PANEL_LIGHT -> drawEmissiveFace(solidGlow, pose, -0.40F, 0.40F, -0.40F, 0.40F, -0.372F, r, g, b, (int) (245 * dimRatio));
             case LINEAR_TUBE -> drawEmissiveFace(solidGlow, pose, -0.14F, 0.14F, -0.49F, 0.49F, -0.31F, r, g, b, (int) (245 * dimRatio));
@@ -67,16 +81,67 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
             case SPOTLIGHT -> drawEmissiveFace(solidGlow, pose, -0.18F, 0.18F, -0.18F, 0.18F, 0.19F, r, g, b, 255);
         }
 
-        // 2. Render 3D Volumetric Spotlight Cone when enabled on SPOTLIGHT
         if (kind == FixtureKind.SPOTLIGHT && be.isShowVolumetricBeam()) {
-            float beamLen = measureBeamDistance(be.getLevel(), be.getBlockPos(), facing, Math.min(be.getRange(), 36));
+            Vec3 axisAim = new Vec3(mountFacing.getStepX(), mountFacing.getStepY(), mountFacing.getStepZ());
+            float beamLen = measureBeamDistanceVec(be.getLevel(), be.getBlockPos(), axisAim, Math.min(be.getRange(), 38));
             if (beamLen > 0.6F) {
                 VertexConsumer beamVc = bufferSource.getBuffer(RenderType.entityTranslucent(GLOW_TEX));
                 float r0 = 0.16F;
                 float r1 = Math.min(3.6F, 0.22F + beamLen * 0.11F);
-                int alphaNear = Math.round(64 * dimRatio);
+                int alphaNear = Math.round(66 * dimRatio);
                 renderVolumetricCone(beamVc, pose, 0.19F, beamLen, r0, r1, r, g, b, alphaNear);
             }
+        }
+
+        poseStack.popPose();
+    }
+
+    private void renderGimbalAssembly(LightFixtureBlockEntity be, FixtureKind kind, Direction mountFacing,
+                                      boolean on, int r, int g, int b, float dimRatio, float partialTick,
+                                      PoseStack poseStack, MultiBufferSource bufferSource, int packedLight) {
+        Vec3 aim = be.getClientRenderAimVector(partialTick);
+        Quaternionf aimRot = new Quaternionf().rotationTo(0.0F, 1.0F, 0.0F,
+                (float) aim.x, (float) aim.y, (float) aim.z);
+
+        poseStack.pushPose();
+        // Pivot inside the U-shaped gimbal bracket slightly offset from the mounting wall
+        float pivotX = 0.5F + mountFacing.getStepX() * -0.06F;
+        float pivotY = 0.5F + mountFacing.getStepY() * -0.06F;
+        float pivotZ = 0.5F + mountFacing.getStepZ() * -0.06F;
+        poseStack.translate(pivotX, pivotY, pivotZ);
+        poseStack.mulPose(aimRot);
+
+        Matrix4f pose = poseStack.last().pose();
+        VertexConsumer housingVc = bufferSource.getBuffer(RenderType.entitySolid(HOUSING_TEX));
+
+        // Draw tilted luminaire housing barrel along local +Y
+        float halfW = (kind == FixtureKind.PANEL_LIGHT || kind == FixtureKind.HIGHBAY_LIGHT) ? 0.26F : 0.19F;
+        float yBack = -0.16F;
+        float yFront = (kind == FixtureKind.PANEL_LIGHT) ? 0.06F : 0.24F;
+        drawBox(housingVc, pose, -halfW, yBack, -halfW, halfW, yFront, halfW, 210, 220, 232, packedLight);
+        // Front bezel hood
+        drawBox(housingVc, pose, -(halfW + 0.025F), yFront - 0.06F, -(halfW + 0.025F),
+                halfW + 0.025F, yFront + 0.02F, halfW + 0.025F, 150, 162, 180, packedLight);
+
+        if (on) {
+            VertexConsumer glowVc = bufferSource.getBuffer(RenderType.entityTranslucentEmissive(GLOW_TEX));
+            float lensHalf = halfW - 0.02F;
+            drawEmissiveFace(glowVc, pose, -lensHalf, lensHalf, -lensHalf, lensHalf, yFront + 0.024F, r, g, b, 255);
+
+            if (kind == FixtureKind.SPOTLIGHT && be.isShowVolumetricBeam()) {
+                float beamLen = measureBeamDistanceVec(be.getLevel(), be.getBlockPos(), aim, Math.min(be.getRange(), 42));
+                if (beamLen > 0.55F) {
+                    VertexConsumer beamVc = bufferSource.getBuffer(RenderType.entityTranslucent(GLOW_TEX));
+                    float r0 = 0.15F;
+                    float r1 = Math.min(3.8F, 0.20F + beamLen * 0.105F);
+                    int alphaNear = Math.round(68 * dimRatio);
+                    renderVolumetricCone(beamVc, pose, yFront + 0.025F, beamLen, r0, r1, r, g, b, alphaNear);
+                }
+            }
+        } else {
+            // Matte dark off-state lens
+            drawBox(housingVc, pose, -(halfW - 0.02F), yFront, -(halfW - 0.02F),
+                    halfW - 0.02F, yFront + 0.015F, halfW - 0.02F, 95, 108, 125, packedLight);
         }
 
         poseStack.popPose();
@@ -94,29 +159,69 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
         }
     }
 
-    private static float measureBeamDistance(Level level, BlockPos origin, Direction dir, int maxDist) {
+    private static float measureBeamDistanceVec(Level level, BlockPos origin, Vec3 unitAim, int maxDist) {
         if (level == null) {
             return maxDist;
         }
+        Vec3 start = Vec3.atCenterOf(origin);
         BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
-        for (int i = 1; i <= maxDist; i++) {
-            mp.set(origin.getX() + dir.getStepX() * i,
-                    origin.getY() + dir.getStepY() * i,
-                    origin.getZ() + dir.getStepZ() * i);
+        int steps = maxDist * 2;
+        for (int i = 1; i <= steps; i++) {
+            float d = i * 0.5F;
+            mp.set(Mth.floor(start.x + unitAim.x * d),
+                    Mth.floor(start.y + unitAim.y * d),
+                    Mth.floor(start.z + unitAim.z * d));
+            if (mp.equals(origin)) {
+                continue;
+            }
             if (!level.isLoaded(mp)) {
-                return i - 0.5F;
+                return Math.max(0.4F, d - 0.3F);
             }
             BlockState bs = level.getBlockState(mp);
             if (!bs.isAir() && (bs.canOcclude() || !bs.getCollisionShape(level, mp).isEmpty())) {
-                return i - 0.45F;
+                return Math.max(0.4F, d - 0.35F);
             }
         }
         return maxDist;
     }
 
+    private static void drawBox(VertexConsumer vc, Matrix4f pose,
+                                float x0, float y0, float z0, float x1, float y1, float z1,
+                                int r, int g, int b, int light) {
+        // Top (+Y)
+        putLitQuad(vc, pose, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, 0, 1, 0, r, g, b, light);
+        // Bottom (-Y)
+        putLitQuad(vc, pose, x0, y0, z1, x0, y0, z0, x1, y0, z0, x1, y0, z1, 0, -1, 0, r, g, b, light);
+        // North (-Z)
+        putLitQuad(vc, pose, x1, y1, z0, x1, y0, z0, x0, y0, z0, x0, y1, z0, 0, 0, -1, r, g, b, light);
+        // South (+Z)
+        putLitQuad(vc, pose, x0, y1, z1, x0, y0, z1, x1, y0, z1, x1, y1, z1, 0, 0, 1, r, g, b, light);
+        // West (-X)
+        putLitQuad(vc, pose, x0, y1, z0, x0, y0, z0, x0, y0, z1, x0, y1, z1, -1, 0, 0, r, g, b, light);
+        // East (+X)
+        putLitQuad(vc, pose, x1, y1, z1, x1, y0, z1, x1, y0, z0, x1, y1, z0, 1, 0, 0, r, g, b, light);
+    }
+
+    private static void putLitQuad(VertexConsumer vc, Matrix4f pose,
+                                   float ax, float ay, float az,
+                                   float bx, float by, float bz,
+                                   float cx, float cy, float cz,
+                                   float dx, float dy, float dz,
+                                   float nx, float ny, float nz,
+                                   int r, int g, int b, int light) {
+        vc.addVertex(pose, ax, ay, az).setColor(r, g, b, 255).setUv(0, 0)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vc.addVertex(pose, bx, by, bz).setColor(r, g, b, 255).setUv(0, 1)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vc.addVertex(pose, cx, cy, cz).setColor(r, g, b, 255).setUv(1, 1)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vc.addVertex(pose, dx, dy, dz).setColor(r, g, b, 255).setUv(1, 0)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+    }
+
     private static void drawEmissiveFace(VertexConsumer vc, Matrix4f pose,
-                                         float x0, float x1, float z0, float z1, float y,
-                                         int r, int g, int b, int a) {
+                                          float x0, float x1, float z0, float z1, float y,
+                                          int r, int g, int b, int a) {
         int light = LightTexture.FULL_BRIGHT;
         vc.addVertex(pose, x0, y, z0).setColor(r, g, b, a).setUv(0, 0)
                 .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(0, 1, 0);
@@ -131,7 +236,7 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
     private static void renderVolumetricCone(VertexConsumer vc, Matrix4f pose,
                                              float yStart, float yEnd, float r0, float r1,
                                              int r, int g, int b, int alphaNear) {
-        int segments = 8;
+        int segments = 10;
         int light = LightTexture.FULL_BRIGHT;
         for (int i = 0; i < segments; i++) {
             double a0 = (i * Math.PI * 2.0D) / segments;
@@ -139,14 +244,12 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
             float cos0 = (float) Math.cos(a0), sin0 = (float) Math.sin(a0);
             float cos1 = (float) Math.cos(a1), sin1 = (float) Math.sin(a1);
 
-            // Outer side quad
             putBeamQuad(vc, pose,
                     cos0 * r0, yStart, sin0 * r0, alphaNear,
                     cos1 * r0, yStart, sin1 * r0, alphaNear,
                     cos1 * r1, yEnd, sin1 * r1, 0,
                     cos0 * r1, yEnd, sin0 * r1, 0,
                     r, g, b, light);
-            // Inner face (so beam is visible from inside the cone too!)
             putBeamQuad(vc, pose,
                     cos1 * r0, yStart, sin1 * r0, alphaNear / 2,
                     cos0 * r0, yStart, sin0 * r0, alphaNear / 2,
@@ -175,8 +278,8 @@ public class LightFixtureRenderer implements BlockEntityRenderer<LightFixtureBlo
     @Override
     public AABB getRenderBoundingBox(LightFixtureBlockEntity be) {
         BlockPos p = be.getBlockPos();
-        if (be.getKind() == FixtureKind.SPOTLIGHT && be.isEnabled() && be.isShowVolumetricBeam()) {
-            double rad = Math.min(38.0D, be.getRange() + 2.0D);
+        if (be.hasFixture() && be.getKind() == FixtureKind.SPOTLIGHT && be.isEnabled() && be.isShowVolumetricBeam()) {
+            double rad = Math.min(44.0D, be.getRange() + 3.0D);
             return new AABB(p.getX() - rad, p.getY() - rad, p.getZ() - rad,
                     p.getX() + 1 + rad, p.getY() + 1 + rad, p.getZ() + 1 + rad);
         }

@@ -1,11 +1,12 @@
 {
   "itemGroup.neolights": "NeoLights Architectural Lighting",
   "block.neolights.wall_controller": "Wall Master Lighting Controller",
+  "block.neolights.swivel_mount": "Gimbal Swivel Light Mount",
   "block.neolights.panel_light": "Architectural Panel Main Light",
   "block.neolights.highbay_light": "Industrial High-Bay Luminaire",
   "block.neolights.spotlight": "Long-Throw Volumetric Spotlight",
   "block.neolights.linear_tube": "Linear Wall-Wash LED Tube",
   "block.neolights.aisle_step_light": "Aisle Step Guide Strip",
   "block.neolights.light_node": "Projected Air Light Node",
-  "item.neolights.light_linker": "Wireless Light Linker"
+  "item.neolights.light_linker": "Wireless Light Linker & Laser Aimer"
 }

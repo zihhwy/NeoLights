@@ -2,6 +2,7 @@ package com.neolights.item;
 
 import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
+import com.neolights.util.GimbalMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
@@ -18,14 +19,15 @@ import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 
 /**
- * Handheld Wireless Light Linker & Circuit Inspector.
- * Right-click a WallControllerBlock to select it, then right-click any LightFixtureBlock to bind it
- * (or Shift+Right-Click a fixture to unbind it). Holding this tool renders 3D circuit topology lines!
+ * Handheld Wireless Light Linker & Laser Gimbal Aimer.
+ * Mode 1 (Controller Binding): Right-click a WallControllerBlock, then right-click fixtures to bind (Shift+Right-Click non-gimbal fixture to unbind).
+ * Mode 2 (Laser Target Aiming): Shift+Right-Click a SwivelMountBlock (with fixture) to lock it, then right-click ANY block in the room to aim the light beam directly at that spot!
  */
 public class LightLinkerItem extends Item {
     private static final double MAX_LINK_DISTANCE_SQ = 96.0D * 96.0D;
@@ -42,21 +44,57 @@ public class LightLinkerItem extends Item {
         ItemStack stack = context.getItemInHand();
         BlockEntity be = level.getBlockEntity(clickedPos);
 
+        // 1. Clicking Wall Controller -> switch to Controller Binding mode
         if (be instanceof WallControllerBlockEntity) {
             if (!level.isClientSide) {
                 setSelectedController(stack, level, clickedPos);
                 level.playSound(null, clickedPos, SoundEvents.EXPERIENCE_ORB_PICKUP, SoundSource.PLAYERS, 0.55F, 1.35F);
                 if (player != null) {
                     player.displayClientMessage(Component.literal(
-                            "§b📡 已锁定壁挂灯光总控 §f[" + clickedPos.toShortString() + "] §7— 右键灯具进行绑定"), true);
+                            "§b📡 已锁定壁挂灯光总控 §f[" + clickedPos.toShortString() + "] §7— 右键灯具绑定"), true);
                 }
             }
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
 
-        if (be instanceof LightFixtureBlockEntity fixtureBe) {
+        // 2. Shift + Clicking a loaded Gimbal Mount -> switch to Laser Target Aiming mode!
+        if (be instanceof LightFixtureBlockEntity fixtureBe && fixtureBe.isGimbalMount() && fixtureBe.hasFixture()
+                && player != null && player.isShiftKeyDown()) {
+            if (!level.isClientSide) {
+                setSelectedGimbal(stack, level, clickedPos);
+                level.playSound(null, clickedPos, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.8F, 1.4F);
+                player.displayClientMessage(Component.literal(
+                        "§d🎯 激光瞄准模式：已锁定万向底座 §f[" + clickedPos.toShortString() + "] §7— 右键任意地面/墙面使光束对准该点！"), true);
+            }
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        // 3. If currently in Laser Aiming mode and clicking ANY target block (not the gimbal itself) -> aim gimbal at it!
+        BlockPos aimingGimbalPos = getSelectedGimbalPos(stack, level);
+        if (aimingGimbalPos != null && !aimingGimbalPos.equals(clickedPos) && !(be instanceof LightFixtureBlockEntity)) {
             if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
-                if (player != null && player.isShiftKeyDown()) {
+                if (serverLevel.isLoaded(aimingGimbalPos)
+                        && serverLevel.getBlockEntity(aimingGimbalPos) instanceof LightFixtureBlockEntity gimbalBe
+                        && gimbalBe.isGimbalMount() && gimbalBe.hasFixture()) {
+                    Vec3 targetPoint = context.getClickLocation();
+                    float[] angles = GimbalMath.computeAnglesToTarget(
+                            gimbalBe.getFacing(), Vec3.atCenterOf(aimingGimbalPos), targetPoint);
+                    gimbalBe.setGimbalAngles(serverLevel, angles[0], angles[1]);
+                    level.playSound(null, clickedPos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.65F, 1.45F);
+                    if (player != null) {
+                        player.displayClientMessage(Component.literal(
+                                "§a🎯 光束已对准目标点 §7(水平 " + (int) angles[0] + "° / 俯仰 " + (int) angles[1] + "°)"), true);
+                    }
+                    return InteractionResult.CONSUME;
+                }
+            }
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        // 4. Clicking a Light Fixture (or loaded Gimbal Mount) in Controller Binding mode
+        if (be instanceof LightFixtureBlockEntity fixtureBe && fixtureBe.hasFixture()) {
+            if (!level.isClientSide && level instanceof ServerLevel serverLevel) {
+                if (player != null && player.isShiftKeyDown() && !fixtureBe.isGimbalMount()) {
                     BlockPos oldCtrlPos = fixtureBe.getControllerPos();
                     if (oldCtrlPos != null && serverLevel.isLoaded(oldCtrlPos)
                             && serverLevel.getBlockEntity(oldCtrlPos) instanceof WallControllerBlockEntity oldCtrl) {
@@ -65,14 +103,15 @@ public class LightLinkerItem extends Item {
                     fixtureBe.setControllerPos(null);
                     level.playSound(null, clickedPos, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.6F, 0.75F);
                     player.displayClientMessage(Component.literal(
-                            "§e已解除该 " + fixtureBe.getKind().displayName() + " 的总控绑定（改为独立控制）"), true);
+                            "§e已解除该 " + fixtureBe.getKind().displayName() + " 的总控绑定"), true);
                     return InteractionResult.CONSUME;
                 }
 
                 BlockPos targetCtrlPos = getSelectedControllerPos(stack, level);
                 if (targetCtrlPos == null) {
                     if (player != null) {
-                        player.displayClientMessage(Component.literal("§c请先右键点击墙上的【壁挂灯光总控】以选择绑定目标"), true);
+                        player.displayClientMessage(Component.literal(
+                                "§c请先右键点击【壁挂灯光总控】（或 Shift+右键万向底座进入激光对准模式）"), true);
                     }
                     return InteractionResult.CONSUME;
                 }
@@ -85,7 +124,7 @@ public class LightLinkerItem extends Item {
                 if (!serverLevel.isLoaded(targetCtrlPos)
                         || !(serverLevel.getBlockEntity(targetCtrlPos) instanceof WallControllerBlockEntity ctrlBe)) {
                     if (player != null) {
-                        player.displayClientMessage(Component.literal("§c所选的壁挂灯光总控不存在或所在区块未加载"), true);
+                        player.displayClientMessage(Component.literal("§c所选的壁挂灯光总控不存在或区块未加载"), true);
                     }
                     return InteractionResult.CONSUME;
                 }
@@ -95,7 +134,7 @@ public class LightLinkerItem extends Item {
                 if (player != null) {
                     player.displayClientMessage(Component.literal(
                             "§a✔ 已将 " + fixtureBe.getKind().displayName()
-                                    + " 接入总控 §f[" + targetCtrlPos.toShortString() + "]"), true);
+                                    + " [编组" + (fixtureBe.getGroupId() + 1) + "] 接入总控 §f[" + targetCtrlPos.toShortString() + "]"), true);
                 }
             }
             return InteractionResult.sidedSuccess(level.isClientSide);
@@ -107,6 +146,7 @@ public class LightLinkerItem extends Item {
     public static void setSelectedController(ItemStack stack, Level level, BlockPos pos) {
         CustomData existing = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY);
         CompoundTag tag = existing.copyTag();
+        tag.putString("Mode", "CTRL");
         tag.putBoolean("HasTarget", true);
         tag.putString("Dim", level.dimension().location().toString());
         tag.putInt("CtrlX", pos.getX());
@@ -115,34 +155,53 @@ public class LightLinkerItem extends Item {
         stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
     }
 
+    public static void setSelectedGimbal(ItemStack stack, Level level, BlockPos pos) {
+        CustomData existing = stack.getOrDefault(DataComponents.CUSTOM_DATA, CustomData.EMPTY);
+        CompoundTag tag = existing.copyTag();
+        tag.putString("Mode", "GIMBAL");
+        tag.putString("Dim", level.dimension().location().toString());
+        tag.putInt("GimX", pos.getX());
+        tag.putInt("GimY", pos.getY());
+        tag.putInt("GimZ", pos.getZ());
+        stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+    }
+
     @Nullable
     public static BlockPos getSelectedControllerPos(ItemStack stack, @Nullable Level level) {
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
-        if (data == null) {
-            return null;
-        }
+        if (data == null) return null;
         CompoundTag tag = data.copyTag();
-        if (!tag.getBoolean("HasTarget")) {
+        if (!tag.getBoolean("HasTarget")) return null;
+        if (level != null && tag.contains("Dim") && !level.dimension().location().toString().equals(tag.getString("Dim"))) {
             return null;
-        }
-        if (level != null && tag.contains("Dim")) {
-            String dim = level.dimension().location().toString();
-            if (!dim.equals(tag.getString("Dim"))) {
-                return null;
-            }
         }
         return new BlockPos(tag.getInt("CtrlX"), tag.getInt("CtrlY"), tag.getInt("CtrlZ"));
     }
 
+    @Nullable
+    public static BlockPos getSelectedGimbalPos(ItemStack stack, @Nullable Level level) {
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return null;
+        CompoundTag tag = data.copyTag();
+        if (!"GIMBAL".equals(tag.getString("Mode"))) return null;
+        if (level != null && tag.contains("Dim") && !level.dimension().location().toString().equals(tag.getString("Dim"))) {
+            return null;
+        }
+        return new BlockPos(tag.getInt("GimX"), tag.getInt("GimY"), tag.getInt("GimZ"));
+    }
+
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltipComponents, TooltipFlag tooltipFlag) {
-        BlockPos target = getSelectedControllerPos(stack, null);
-        if (target != null) {
-            tooltipComponents.add(Component.literal("§a当前绑定目标: §f[" + target.toShortString() + "]"));
+        BlockPos gimbal = getSelectedGimbalPos(stack, null);
+        BlockPos ctrl = getSelectedControllerPos(stack, null);
+        if (gimbal != null) {
+            tooltipComponents.add(Component.literal("§d🎯 激光瞄准目标云台: §f[" + gimbal.toShortString() + "] §7(右键地面即可对准)"));
+        } else if (ctrl != null) {
+            tooltipComponents.add(Component.literal("§a📡 当前绑定总控: §f[" + ctrl.toShortString() + "]"));
         } else {
-            tooltipComponents.add(Component.literal("§7当前未选择总控面板"));
+            tooltipComponents.add(Component.literal("§7未锁定总控或云台"));
         }
-        tooltipComponents.add(Component.literal("§8• 右键【壁挂灯光总控】锁定目标，再右键灯具进行跨房间绑定"));
-        tooltipComponents.add(Component.literal("§8• Shift+右键灯具可解除总控绑定 | 手持时显示 3D 回路连接线"));
+        tooltipComponents.add(Component.literal("§8• 组网：右键【壁挂灯光总控】锁定，再右键灯具绑定"));
+        tooltipComponents.add(Component.literal("§8• 调角：Shift+右键【万向灯具底座】锁定，再右键地面任意位置使射灯指向该处！"));
     }
 }

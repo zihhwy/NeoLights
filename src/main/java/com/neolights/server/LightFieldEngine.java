@@ -18,9 +18,11 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Projects sparse, wall-occluded invisible AirLightNodeBlocks along a luminaire's optical distribution cone.
- * - Stops cleanly at walls/floors/ceilings so indoor floodlights never leak light outside the building!
- * - Uses sparse 5-block lattice spacing so even a 40x40x24 hall only needs ~24-36 light nodes for full 15 brightness.
+ * Forward-Only Surface-Impact & Cut-Off Light Projection Engine.
+ * - Zero mounting-surface glow ("灯下黑 / 见光不见灯"): luminaires emit NO light onto their own mounting wall/ceiling.
+ * - Supports arbitrary 3D gimbal aim vectors (yaw + pitch) as well as 6-way surface mounts.
+ * - Raycasts strictly along the forward cone and illuminates ONLY target surfaces struck by the light beam
+ *   (plus deep hall air fill strictly >= 16 blocks away from the mounting plane so 0 light bounces back to the ceiling).
  */
 public final class LightFieldEngine {
     private LightFieldEngine() {
@@ -38,26 +40,28 @@ public final class LightFieldEngine {
         }
     }
 
-    public static List<BlockPos> projectLightField(ServerLevel level, BlockPos fixturePos, Direction beamDir,
-                                                   FixtureKind kind, boolean enabled, int brightness, int rangeBlocks) {
-        if (!enabled || brightness <= 0 || rangeBlocks <= 1) {
+    public static List<BlockPos> projectLightField(ServerLevel level, BlockPos fixturePos,
+                                                   Direction mountFace, Vec3 aimDir,
+                                                   FixtureKind kind, boolean enabled,
+                                                   int brightness, int rangeBlocks) {
+        if (!enabled || brightness <= 0 || rangeBlocks <= 0 || kind == null) {
             return List.of();
         }
         int clampedLight = Mth.clamp(brightness, 1, 15);
         int clampedRange = Mth.clamp(rangeBlocks, 1, kind.maxRange());
 
-        if (kind == FixtureKind.AISLE_STEP_LIGHT && clampedRange <= 3) {
-            // Local step light relies on the fixture block's own lightLevel when range <= 3
-            return List.of();
-        }
+        Vec3 unitAim = aimDir.lengthSqr() < 1.0e-4D
+                ? new Vec3(mountFace.getStepX(), mountFace.getStepY(), mountFace.getStepZ())
+                : aimDir.normalize();
 
-        Set<BlockPos> targetNodes = computeCandidatePositions(level, fixturePos, beamDir, kind, clampedRange);
+        Set<BlockPos> targetNodes = computeCandidatePositions(level, fixturePos, mountFace, unitAim, kind, clampedRange);
         if (targetNodes.isEmpty()) {
             return List.of();
         }
 
         Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
-        BlockState desiredNodeState = nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, clampedLight);
+        int effectiveLight = kind == FixtureKind.AISLE_STEP_LIGHT ? Math.min(clampedLight, 8) : clampedLight;
+        BlockState desiredNodeState = nodeBlock.defaultBlockState().setValue(AirLightNodeBlock.LEVEL, effectiveLight);
         List<BlockPos> placed = new ArrayList<>(targetNodes.size());
 
         for (BlockPos candidate : targetNodes) {
@@ -70,7 +74,7 @@ public final class LightFieldEngine {
                 placed.add(candidate.immutable());
             } else if (existing.is(nodeBlock)) {
                 int curLvl = existing.getValue(AirLightNodeBlock.LEVEL);
-                if (curLvl < clampedLight) {
+                if (curLvl < effectiveLight) {
                     level.setBlock(candidate, desiredNodeState, Block.UPDATE_ALL);
                 }
                 placed.add(candidate.immutable());
@@ -80,98 +84,70 @@ public final class LightFieldEngine {
     }
 
     private static Set<BlockPos> computeCandidatePositions(ServerLevel level, BlockPos origin,
-                                                           Direction beamDir, FixtureKind kind, int range) {
+                                                           Direction mountFace, Vec3 aimDir,
+                                                           FixtureKind kind, int range) {
         Set<BlockPos> result = new LinkedHashSet<>();
-        Vec3 start = Vec3.atCenterOf(origin).add(
-                beamDir.getStepX() * 0.45D,
-                beamDir.getStepY() * 0.45D,
-                beamDir.getStepZ() * 0.45D
-        );
+        Vec3 mountNormal = new Vec3(mountFace.getStepX(), mountFace.getStepY(), mountFace.getStepZ());
+        Vec3 start = Vec3.atCenterOf(origin).add(mountNormal.scale(0.38D));
 
-        // Build two orthogonal axes (uAxis, vAxis) perpendicular to beamDir
-        Direction uDir;
-        Direction vDir;
-        if (beamDir.getAxis() == Direction.Axis.Y) {
-            uDir = Direction.EAST;
-            vDir = Direction.SOUTH;
-        } else {
-            uDir = beamDir.getClockWise();
-            vDir = Direction.UP;
-        }
+        // Build orthonormal basis (uAxis, vAxis) perpendicular to aimDir
+        Vec3 ref = Math.abs(aimDir.y) < 0.92D ? new Vec3(0, 1, 0) : new Vec3(1, 0, 0);
+        Vec3 uAxis = aimDir.cross(ref).normalize();
+        Vec3 vAxis = uAxis.cross(aimDir).normalize();
 
         switch (kind) {
             case SPOTLIGHT -> {
-                // Focused long-range beam + terminal impact pool where the beam hits floor/wall!
-                for (int d = 4; d <= range; d += 5) {
-                    addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, 0, 0, result);
-                    if (d >= 14) {
-                        int spread = Math.min(6, d / 6);
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, spread, 0, result);
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, -spread, 0, result);
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, 0, spread, result);
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, 0, -spread, result);
-                    }
-                }
-                // Also place 1 node right in front of the surface where the center ray hits (up to range)
-                BlockPos hitAir = traceLastAirBeforeWall(level, origin, start,
-                        new Vec3(beamDir.getStepX(), beamDir.getStepY(), beamDir.getStepZ()), range);
-                if (hitAir != null) {
-                    result.add(hitAir);
-                }
+                // Tight theatrical spotlight: illuminates ONLY the forward impact spot where the beam strikes!
+                addImpactRay(level, origin, start, mountNormal, aimDir, range, result);
+                double spread = 0.11D;
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(spread)).normalize(), range, result);
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(-spread)).normalize(), range, result);
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(vAxis.scale(spread)).normalize(), range, result);
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(vAxis.scale(-spread)).normalize(), range, result);
             }
             case PANEL_LIGHT -> {
-                // Wide 120-degree architectural ceiling/wall floodlight covering large rooms evenly
-                int step = 6;
-                for (int d = 4; d <= range; d += step) {
-                    int maxLateral = Math.min(20, (int) Math.round(d * 0.72D));
-                    for (int u = -maxLateral; u <= maxLateral; u += step) {
-                        for (int v = -maxLateral; v <= maxLateral; v += step) {
-                            if (u * u + v * v <= maxLateral * maxLateral + 4) {
-                                addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, u, v, result);
-                            }
-                        }
+                // Wide 5x5 cone landing on opposite floors/walls while keeping mounting ceiling/wall unlit
+                double[] offsets = {-0.64D, -0.32D, 0.0D, 0.32D, 0.64D};
+                for (double u : offsets) {
+                    for (double v : offsets) {
+                        Vec3 ray = aimDir.add(uAxis.scale(u)).add(vAxis.scale(v)).normalize();
+                        addImpactRay(level, origin, start, mountNormal, ray, range, result);
                     }
                 }
-                // Floor surface landing grid directly along rays so tall 25-block ceilings light the floor to 15!
-                for (int u = -12; u <= 12; u += 6) {
-                    for (int v = -12; v <= 12; v += 6) {
-                        Vec3 dirVec = new Vec3(
-                                beamDir.getStepX() * 14 + uDir.getStepX() * u + vDir.getStepX() * v,
-                                beamDir.getStepY() * 14 + uDir.getStepY() * u + vDir.getStepY() * v,
-                                beamDir.getStepZ() * 14 + uDir.getStepZ() * u + vDir.getStepZ() * v
-                        ).normalize();
-                        BlockPos floorAir = traceLastAirBeforeWall(level, origin, start, dirVec, range);
-                        if (floorAir != null) {
-                            result.add(floorAir);
-                        }
-                    }
-                }
+                // Deep hall air fill strictly >= 16 blocks away from mounting plane (15 - 16 < 0 -> zero ceiling glow!)
+                addDeepAirFill(level, origin, start, mountNormal, aimDir, uAxis, vAxis, range, 0.55D, result);
             }
             case HIGHBAY_LIGHT -> {
-                // Deep high-bay industrial reflector: narrow-medium 75-degree cone punching deep down 36-48 blocks
-                int step = 6;
-                for (int d = 5; d <= range; d += step) {
-                    int maxLateral = Math.min(14, (int) Math.round(d * 0.45D));
-                    for (int u = -maxLateral; u <= maxLateral; u += step) {
-                        for (int v = -maxLateral; v <= maxLateral; v += step) {
-                            addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, u, v, result);
-                        }
+                // Focused 5x5 deep-throw cone for tall venues
+                double[] offsets = {-0.44D, -0.22D, 0.0D, 0.22D, 0.44D};
+                for (double u : offsets) {
+                    for (double v : offsets) {
+                        Vec3 ray = aimDir.add(uAxis.scale(u)).add(vAxis.scale(v)).normalize();
+                        addImpactRay(level, origin, start, mountNormal, ray, range, result);
                     }
                 }
-                BlockPos floorCenter = traceLastAirBeforeWall(level, origin, start,
-                        new Vec3(beamDir.getStepX(), beamDir.getStepY(), beamDir.getStepZ()), range);
-                if (floorCenter != null) {
-                    result.add(floorCenter);
-                }
+                addDeepAirFill(level, origin, start, mountNormal, aimDir, uAxis, vAxis, range, 0.36D, result);
             }
-            case LINEAR_TUBE, AISLE_STEP_LIGHT -> {
-                int step = 5;
-                for (int d = 4; d <= range; d += step) {
-                    int spread = Math.min(8, d / 2);
-                    addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, 0, 0, result);
-                    if (spread >= 4) {
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, spread, 0, result);
-                        addRayCheckedNode(level, origin, start, beamDir, uDir, vDir, d, -spread, 0, result);
+            case LINEAR_TUBE -> {
+                double[] uOffsets = {-0.60D, -0.30D, 0.0D, 0.30D, 0.60D};
+                double[] vOffsets = {-0.22D, 0.0D, 0.22D};
+                for (double u : uOffsets) {
+                    for (double v : vOffsets) {
+                        Vec3 ray = aimDir.add(uAxis.scale(u)).add(vAxis.scale(v)).normalize();
+                        addImpactRay(level, origin, start, mountNormal, ray, range, result);
+                    }
+                }
+                addDeepAirFill(level, origin, start, mountNormal, aimDir, uAxis, vAxis, range, 0.30D, result);
+            }
+            case AISLE_STEP_LIGHT -> {
+                // Short forward walkway throw; if floor-mounted pointing UP into open hall, place 1 soft tread node ahead
+                addImpactRay(level, origin, start, mountNormal, aimDir, range, result);
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(0.35D)).normalize(), range, result);
+                addImpactRay(level, origin, start, mountNormal, aimDir.add(uAxis.scale(-0.35D)).normalize(), range, result);
+                if (result.isEmpty() && mountFace == Direction.UP) {
+                    BlockPos stepAir = origin.above();
+                    if (level.isLoaded(stepAir) && level.getBlockState(stepAir).isAir()) {
+                        result.add(stepAir);
                     }
                 }
             }
@@ -179,19 +155,45 @@ public final class LightFieldEngine {
         return result;
     }
 
-    private static void addRayCheckedNode(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
-                                          Direction beamDir, Direction uDir, Direction vDir,
-                                          int d, int u, int v, Set<BlockPos> out) {
-        if (out.size() >= 64) {
+    private static void addImpactRay(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
+                                     Vec3 mountNormal, Vec3 unitRay, int maxRange, Set<BlockPos> out) {
+        if (out.size() >= 64 || unitRay.dot(mountNormal) < 0.08D) {
             return;
         }
-        BlockPos target = fixtureOrigin.offset(
-                beamDir.getStepX() * d + uDir.getStepX() * u + vDir.getStepX() * v,
-                beamDir.getStepY() * d + uDir.getStepY() * u + vDir.getStepY() * v,
-                beamDir.getStepZ() * d + uDir.getStepZ() * u + vDir.getStepZ() * v
-        );
-        if (hasClearLineOfSight(level, fixtureOrigin, start, Vec3.atCenterOf(target))) {
-            out.add(target);
+        BlockPos hitAir = traceSurfaceImpactAir(level, fixtureOrigin, start, mountNormal, unitRay, maxRange);
+        if (hitAir != null) {
+            out.add(hitAir);
+        }
+    }
+
+    /**
+     * Adds sparse mid-air light nodes ONLY where forward distance from the mounting plane is >= 16 blocks,
+     * guaranteeing mathematically zero block light bounce back onto the mounting surface.
+     */
+    private static void addDeepAirFill(ServerLevel level, BlockPos fixtureOrigin, Vec3 start,
+                                       Vec3 mountNormal, Vec3 aimDir, Vec3 uAxis, Vec3 vAxis,
+                                       int range, double spreadRatio, Set<BlockPos> out) {
+        if (range < 18) {
+            return;
+        }
+        Vec3 originCenter = Vec3.atCenterOf(fixtureOrigin);
+        for (int d = 17; d <= range; d += 7) {
+            double lat = Math.min(12.0D, d * spreadRatio);
+            double[] steps = {-lat, 0.0D, lat};
+            for (double u : steps) {
+                for (double v : steps) {
+                    if (out.size() >= 64) return;
+                    Vec3 candidateVec = originCenter.add(aimDir.scale(d)).add(uAxis.scale(u)).add(vAxis.scale(v));
+                    double forwardDepth = candidateVec.subtract(originCenter).dot(mountNormal);
+                    if (forwardDepth < 16.0D) {
+                        continue;
+                    }
+                    BlockPos target = BlockPos.containing(candidateVec);
+                    if (hasClearLineOfSight(level, fixtureOrigin, start, Vec3.atCenterOf(target))) {
+                        out.add(target);
+                    }
+                }
+            }
         }
     }
 
@@ -219,7 +221,6 @@ public final class LightFieldEngine {
             if (bs.isAir() || bs.is(nodeBlock)) {
                 continue;
             }
-            // Stop at any solid opaque wall/floor/ceiling so light never leaks outside!
             if (bs.canOcclude() || bs.isSolidRender(level, mp) || !bs.getCollisionShape(level, mp).isEmpty()) {
                 return false;
             }
@@ -227,24 +228,39 @@ public final class LightFieldEngine {
         return true;
     }
 
-    private static BlockPos traceLastAirBeforeWall(ServerLevel level, BlockPos fixtureOrigin,
-                                                   Vec3 from, Vec3 unitDir, int maxRange) {
+    /**
+     * Traces along unitDir and returns the air cell immediately before a solid impact surface.
+     * Returns null if the ray reaches maxRange in open air without hitting anything!
+     */
+    private static BlockPos traceSurfaceImpactAir(ServerLevel level, BlockPos fixtureOrigin,
+                                                  Vec3 from, Vec3 mountNormal, Vec3 unitDir, int maxRange) {
         BlockPos lastAir = null;
         BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
         Block nodeBlock = ModRegistries.LIGHT_NODE_BLOCK.get();
+        Vec3 originCenter = Vec3.atCenterOf(fixtureOrigin);
         int maxSteps = maxRange * 2;
+
         for (int i = 2; i <= maxSteps; i++) {
             Vec3 p = from.add(unitDir.scale(i * 0.5D));
             mp.set(Mth.floor(p.x), Mth.floor(p.y), Mth.floor(p.z));
-            if (mp.equals(fixtureOrigin)) continue;
-            if (!level.isLoaded(mp)) break;
+            if (mp.equals(fixtureOrigin)) {
+                continue;
+            }
+            if (!level.isLoaded(mp)) {
+                return null;
+            }
             BlockState bs = level.getBlockState(mp);
             if (bs.isAir() || bs.is(nodeBlock)) {
                 lastAir = mp.immutable();
             } else if (bs.canOcclude() || bs.isSolidRender(level, mp) || !bs.getCollisionShape(level, mp).isEmpty()) {
-                return lastAir;
+                if (lastAir == null) {
+                    return null;
+                }
+                // Reject side-grazing hits right on the mounting plane (< 1.2 blocks forward)
+                double forwardDepth = Vec3.atCenterOf(lastAir).subtract(originCenter).dot(mountNormal);
+                return forwardDepth >= 1.15D ? lastAir : null;
             }
         }
-        return lastAir;
+        return null;
     }
 }

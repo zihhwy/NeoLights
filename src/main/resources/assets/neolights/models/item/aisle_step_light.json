@@ -1,10 +1,27 @@
 {
-  "parent": "neolights:block/aisle_step_light_on",
-  "display": {
-    "gui": {
-      "rotation": [30, 45, 0],
-      "translation": [0, 2, 0],
-      "scale": [0.78, 0.78, 0.78]
+  "parent": "minecraft:block/block",
+  "textures": {
+    "body": "neolights:block/housing_dark",
+    "lamp": "neolights:block/aisle_on"
+  },
+  "elements": [
+    {
+      "from": [1, 6.6, 5],
+      "to": [15, 8.2, 11],
+      "faces": {
+        "down": { "texture": "#body" }, "up": { "texture": "#body" },
+        "north": { "texture": "#body" }, "south": { "texture": "#body" },
+        "west": { "texture": "#body" }, "east": { "texture": "#body" }
+      }
+    },
+    {
+      "from": [1, 8.2, 6.5],
+      "to": [15, 9.2, 9.5],
+      "faces": {
+        "up": { "texture": "#lamp" },
+        "north": { "texture": "#lamp" }, "south": { "texture": "#lamp" },
+        "west": { "texture": "#body" }, "east": { "texture": "#body" }
+      }
     }
-  }
+  ]
 }

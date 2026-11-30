@@ -5,7 +5,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.util.Mth;
 
 /**
- * Immutable snapshot of the 3-circuit lighting state and bound fixture counts for a WallControllerBlockEntity.
+ * Immutable snapshot of the 3-circuit lighting state, DMX program configuration,
+ * active cue step, and bound fixture counts for a WallControllerBlockEntity.
  */
 public record ControllerStateSnapshot(
         boolean masterOn,
@@ -20,6 +21,8 @@ public record ControllerStateSnapshot(
         boolean aisleOn,
         int aisleBrightness,
         int aisleRange,
+        LightProgram program,
+        int activeStepIndex,
         int mainCount,
         int spotCount,
         int aisleCount
@@ -30,6 +33,8 @@ public record ControllerStateSnapshot(
                 true, 15, 32,
                 true, 15, 40, true, BeamColor.COOL_WHITE,
                 true, 5, 3,
+                LightProgram.rainbowCycle(false),
+                0,
                 0, 0, 0
         );
     }
@@ -39,6 +44,7 @@ public record ControllerStateSnapshot(
     }
 
     public ControllerStateSnapshot clamped() {
+        LightProgram cleanProg = (program == null ? LightProgram.rainbowCycle(false) : program).sanitized();
         return new ControllerStateSnapshot(
                 masterOn,
                 mainOn,
@@ -52,10 +58,23 @@ public record ControllerStateSnapshot(
                 aisleOn,
                 Mth.clamp(aisleBrightness, 1, 15),
                 Mth.clamp(aisleRange, 1, 12),
+                cleanProg,
+                Mth.clamp(activeStepIndex, 0, Math.max(0, cleanProg.steps().size() - 1)),
                 Math.max(0, mainCount),
                 Math.max(0, spotCount),
                 Math.max(0, aisleCount)
         );
+    }
+
+    public ControllerStateSnapshot withProgram(LightProgram newProgram) {
+        return new ControllerStateSnapshot(
+                masterOn,
+                mainOn, mainBrightness, mainRange,
+                spotOn, spotBrightness, spotRange, spotBeamVisible, spotColor,
+                aisleOn, aisleBrightness, aisleRange,
+                newProgram, activeStepIndex,
+                mainCount, spotCount, aisleCount
+        ).clamped();
     }
 
     public void writeBuf(FriendlyByteBuf buf) {
@@ -71,6 +90,8 @@ public record ControllerStateSnapshot(
         buf.writeBoolean(aisleOn);
         buf.writeVarInt(aisleBrightness);
         buf.writeVarInt(aisleRange);
+        (program == null ? LightProgram.rainbowCycle(false) : program).writeBuf(buf);
+        buf.writeVarInt(activeStepIndex);
         buf.writeVarInt(mainCount);
         buf.writeVarInt(spotCount);
         buf.writeVarInt(aisleCount);
@@ -89,6 +110,8 @@ public record ControllerStateSnapshot(
                 BeamColor.fromName(buf.readUtf(32)),
                 buf.readBoolean(),
                 buf.readVarInt(),
+                buf.readVarInt(),
+                LightProgram.readBuf(buf),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
@@ -109,10 +132,15 @@ public record ControllerStateSnapshot(
         tag.putBoolean("AisleOn", aisleOn);
         tag.putInt("AisleBrightness", aisleBrightness);
         tag.putInt("AisleRange", aisleRange);
+        tag.put("Program", (program == null ? LightProgram.rainbowCycle(false) : program).toNbt());
+        tag.putInt("ActiveStep", activeStepIndex);
     }
 
     public static ControllerStateSnapshot loadNbt(CompoundTag tag) {
         ControllerStateSnapshot def = createDefault();
+        LightProgram prog = tag.contains("Program")
+                ? LightProgram.fromNbt(tag.getCompound("Program"))
+                : def.program();
         return new ControllerStateSnapshot(
                 !tag.contains("MasterOn") || tag.getBoolean("MasterOn"),
                 !tag.contains("MainOn") || tag.getBoolean("MainOn"),
@@ -126,6 +154,8 @@ public record ControllerStateSnapshot(
                 !tag.contains("AisleOn") || tag.getBoolean("AisleOn"),
                 tag.contains("AisleBrightness") ? tag.getInt("AisleBrightness") : def.aisleBrightness(),
                 tag.contains("AisleRange") ? tag.getInt("AisleRange") : def.aisleRange(),
+                prog,
+                tag.getInt("ActiveStep"),
                 0, 0, 0
         ).clamped();
     }

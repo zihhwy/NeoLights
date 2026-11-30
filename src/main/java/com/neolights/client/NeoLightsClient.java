@@ -5,8 +5,10 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.neolights.NeoLightsMod;
 import com.neolights.block.LightFixtureBlockEntity;
 import com.neolights.block.WallControllerBlockEntity;
+import com.neolights.data.ControllerStateSnapshot;
 import com.neolights.data.FixtureCategory;
 import com.neolights.item.LightLinkerItem;
+import com.neolights.network.ClientPacketHandler;
 import com.neolights.network.ModNetwork;
 import com.neolights.registry.ModRegistries;
 import net.minecraft.client.Minecraft;
@@ -26,10 +28,6 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.joml.Matrix4f;
 
-/**
- * Client-side initialization, BlockEntityRenderer registration, GUI packet handler,
- * and 3D wireless circuit topology line visualizer when holding the Light Linker.
- */
 @Mod(value = NeoLightsMod.MOD_ID, dist = Dist.CLIENT)
 public final class NeoLightsClient {
     public NeoLightsClient(IEventBus modEventBus) {
@@ -39,12 +37,25 @@ public final class NeoLightsClient {
     }
 
     private static void onClientSetup(FMLClientSetupEvent event) {
-        ModNetwork.setClientHandler((pos, state) -> {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc.screen instanceof WallControllerScreen existing && existing.getControllerPos().equals(pos)) {
-                existing.updateFromServer(state);
-            } else {
-                mc.setScreen(new WallControllerScreen(pos, state));
+        ModNetwork.setClientHandler(new ClientPacketHandler() {
+            @Override
+            public void onOpenControllerGui(BlockPos pos, ControllerStateSnapshot state) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.screen instanceof WallControllerScreen existing && existing.getControllerPos().equals(pos)) {
+                    existing.updateFromServer(state);
+                } else {
+                    mc.setScreen(new WallControllerScreen(pos, state));
+                }
+            }
+
+            @Override
+            public void onOpenGimbalGui(ModNetwork.OpenGimbalGuiPayload payload) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc.screen instanceof SwivelMountScreen existing && existing.getMountPos().equals(payload.pos())) {
+                    existing.updateFromServer(payload);
+                } else {
+                    mc.setScreen(new SwivelMountScreen(payload));
+                }
             }
         });
     }
@@ -69,14 +80,6 @@ public final class NeoLightsClient {
             return;
         }
 
-        BlockPos selectedCtrlPos = LightLinkerItem.getSelectedControllerPos(held, level);
-        if (selectedCtrlPos == null || !level.isLoaded(selectedCtrlPos)) {
-            return;
-        }
-        if (!(level.getBlockEntity(selectedCtrlPos) instanceof WallControllerBlockEntity ctrlBe)) {
-            return;
-        }
-
         Vec3 cam = event.getCamera().getPosition();
         PoseStack poseStack = event.getPoseStack();
         MultiBufferSource.BufferSource bufferSource = mc.renderBuffers().bufferSource();
@@ -87,27 +90,41 @@ public final class NeoLightsClient {
         Matrix4f mat = poseStack.last().pose();
         PoseStack.Pose poseEntry = poseStack.last();
 
-        float cx = selectedCtrlPos.getX() + 0.5F;
-        float cy = selectedCtrlPos.getY() + 0.5F;
-        float cz = selectedCtrlPos.getZ() + 0.5F;
+        // Laser gimbal aiming line if locked onto a SwivelMountBlock
+        BlockPos gimbalPos = LightLinkerItem.getSelectedGimbalPos(held, level);
+        if (gimbalPos != null && level.isLoaded(gimbalPos)
+                && level.getBlockEntity(gimbalPos) instanceof LightFixtureBlockEntity gbe && gbe.hasFixture()) {
+            Vec3 aim = gbe.getClientRenderAimVector(event.getPartialTick().getGameTimeDeltaPartialTick(false));
+            float gx = gimbalPos.getX() + 0.5F;
+            float gy = gimbalPos.getY() + 0.5F;
+            float gz = gimbalPos.getZ() + 0.5F;
+            drawLine(lineVc, mat, poseEntry, gx, gy, gz,
+                    (float) (gx + aim.x * 16.0D), (float) (gy + aim.y * 16.0D), (float) (gz + aim.z * 16.0D),
+                    0xFFE879F9);
+        }
 
-        for (BlockPos fp : ctrlBe.getBoundFixtures()) {
-            if (!level.isLoaded(fp)) {
-                continue;
+        // Controller topology lines
+        BlockPos selectedCtrlPos = LightLinkerItem.getSelectedControllerPos(held, level);
+        if (selectedCtrlPos != null && level.isLoaded(selectedCtrlPos)
+                && level.getBlockEntity(selectedCtrlPos) instanceof WallControllerBlockEntity ctrlBe) {
+            float cx = selectedCtrlPos.getX() + 0.5F;
+            float cy = selectedCtrlPos.getY() + 0.5F;
+            float cz = selectedCtrlPos.getZ() + 0.5F;
+
+            for (BlockPos fp : ctrlBe.getBoundFixtures()) {
+                if (!level.isLoaded(fp)) continue;
+                int color = 0xFF38BDF8;
+                if (level.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) {
+                    FixtureCategory cat = fbe.getKind().category();
+                    color = switch (cat) {
+                        case MAIN_LIGHT -> 0xFF38BDF8;
+                        case SPOTLIGHT -> 0xFFFBBF24;
+                        case AMBIENT_AISLE -> 0xFF34D399;
+                    };
+                }
+                drawLine(lineVc, mat, poseEntry, cx, cy, cz,
+                        fp.getX() + 0.5F, fp.getY() + 0.5F, fp.getZ() + 0.5F, color);
             }
-            int color = 0xFF38BDF8;
-            if (level.getBlockEntity(fp) instanceof LightFixtureBlockEntity fbe) {
-                FixtureCategory cat = fbe.getKind().category();
-                color = switch (cat) {
-                    case MAIN_LIGHT -> 0xFF38BDF8;
-                    case SPOTLIGHT -> 0xFFFBBF24;
-                    case AMBIENT_AISLE -> 0xFF34D399;
-                };
-            }
-            float fx = fp.getX() + 0.5F;
-            float fy = fp.getY() + 0.5F;
-            float fz = fp.getZ() + 0.5F;
-            drawLine(lineVc, mat, poseEntry, cx, cy, cz, fx, fy, fz, color);
         }
 
         poseStack.popPose();
@@ -116,32 +133,19 @@ public final class NeoLightsClient {
 
     private static ItemStack findHeldLinker(LocalPlayer player) {
         ItemStack main = player.getMainHandItem();
-        if (main.getItem() instanceof LightLinkerItem) {
-            return main;
-        }
+        if (main.getItem() instanceof LightLinkerItem) return main;
         ItemStack off = player.getOffhandItem();
-        if (off.getItem() instanceof LightLinkerItem) {
-            return off;
-        }
+        if (off.getItem() instanceof LightLinkerItem) return off;
         return ItemStack.EMPTY;
     }
 
     private static void drawLine(VertexConsumer vc, Matrix4f mat, PoseStack.Pose poseEntry,
                                  float x0, float y0, float z0, float x1, float y1, float z1, int argb) {
-        float dx = x1 - x0;
-        float dy = y1 - y0;
-        float dz = z1 - z0;
+        float dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
         float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (len < 1.0e-4F) {
-            return;
-        }
-        float nx = dx / len;
-        float ny = dy / len;
-        float nz = dz / len;
-        int r = (argb >>> 16) & 0xFF;
-        int g = (argb >>> 8) & 0xFF;
-        int b = argb & 0xFF;
-
+        if (len < 1.0e-4F) return;
+        float nx = dx / len, ny = dy / len, nz = dz / len;
+        int r = (argb >>> 16) & 0xFF, g = (argb >>> 8) & 0xFF, b = argb & 0xFF;
         vc.addVertex(mat, x0, y0, z0).setColor(r, g, b, 230).setNormal(poseEntry, nx, ny, nz);
         vc.addVertex(mat, x1, y1, z1).setColor(r, g, b, 230).setNormal(poseEntry, nx, ny, nz);
     }
