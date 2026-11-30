@@ -34,6 +34,7 @@ public final class NeoLightsClient {
     public NeoLightsClient(IEventBus modEventBus) {
         modEventBus.addListener(NeoLightsClient::onClientSetup);
         modEventBus.addListener(NeoLightsClient::onRegisterRenderers);
+        modEventBus.addListener(SpotlightVolumeRenderer::registerShader);
         NeoForge.EVENT_BUS.addListener(NeoLightsClient::onRenderLevelStage);
     }
 
@@ -81,6 +82,10 @@ public final class NeoLightsClient {
     }
 
     private static void onRenderLevelStage(RenderLevelStageEvent event) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+            SpotlightVolumeRenderer.render(event);
+            return;
+        }
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             return;
         }
